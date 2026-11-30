@@ -369,6 +369,8 @@ _DENIED = [
     ("printf -vXDG_CONFIG_HOME planted; git log -1", "assigned or unset earlier"),
     ("for HOME in planted; do git log -1; done", "assigned or unset earlier"),
     ("getopts h HOME; git log -1", "assigned or unset earlier"),
+    ("getopts -- h HOME; git log -1", "assigned or unset earlier"),
+    ("getopts -- ab PATH; git log -1", "assigned or unset earlier"),
     ("let GIT_CONFIG_COUNT=0; git log -p", "assigned or unset earlier"),
     ("(( GIT_CONFIG_COUNT = 0 )); git log -p", "assigned or unset earlier"),
     # `git -C dir` runs git from dir, so its operands name files there, and

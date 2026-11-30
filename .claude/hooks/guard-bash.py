@@ -1782,6 +1782,10 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         return []
     name, args = words[0], words[1:]
     if name in _NAMED_OPERAND:
+        # `getopts -- ab PATH` is `getopts ab PATH`: `--` ends its options
+        # and is not the option string, so the name sits one word later.
+        if name == "getopts" and args[:1] == ["--"]:
+            args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
         return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
