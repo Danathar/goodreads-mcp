@@ -1476,6 +1476,27 @@ def test_a_change_to_the_boundary_is_held_for_review():
     )
 
 
+def test_no_page_still_says_a_person_merges_every_change() -> None:
+    """Four pages kept the old rule after the narrower one was written down.
+
+    A person merges only the ruleset and CODEOWNERS (owner's decision of
+    2026-11-23, #488).
+    """
+    stale = {
+        "SECURITY-AI.md": "a pull request that a person merges",
+        "strategy.md": "A person reads every change",
+        "maintenance.md": "That a person, not a token, presses merge",
+        "branch-protection.md": "a human reviews and merges everything",
+    }
+    for name, phrase in stale.items():
+        text = " ".join((_ROOT / "docs" / name).read_text(encoding="utf-8").split())
+        assert phrase not in text, f"docs/{name} still says {phrase!r}"
+        for path in ("`.github/rulesets/**`", "CODEOWNERS"):
+            assert path in text, f"docs/{name} no longer names {path}"
+    protection = (_ROOT / "docs" / "branch-protection.md").read_text(encoding="utf-8")
+    assert "who presses merge is a rule" not in " ".join(protection.split())
+
+
 # --------------------------------------------------------- the corpus (#120)
 #
 # The tables above grew one spelling at a time, and each fix found the next
