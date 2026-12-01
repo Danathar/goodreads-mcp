@@ -90,6 +90,8 @@ If a release fails after its tag is pushed, re-run the failed job: it finishes
 that release instead of refusing the tag, and a later release counts changes
 from the last tag that has a GitHub release.
 
-A change to `.claude/settings.json` or `.claude/hooks/**` is a change to the
-agent permission boundary. A human reads it and merges it, whoever wrote it
+Only changes to `.github/rulesets/**` and `.github/CODEOWNERS` have to be
+merged by a person, whoever wrote them. A change to `.claude/settings.json` or
+`.claude/hooks/**` is a change to the agent permission boundary. It merges
+after CI passes and the hive's reviewer has read it
 (see [risk tiers](docs/risk-tiers.md), Tier 2).

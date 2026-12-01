@@ -22,14 +22,16 @@ name: Agent audit trail
 # counted against it), and which Tier 2 agent-boundary paths it touched
 # (`.claude/settings.json`, `.claude/hooks/**`; docs/risk-tiers.md).
 #
-# Exactly one finding fails the run, because it is the one rule this repository
-# states: CONTRIBUTING.md and docs/SECURITY-AI.md say a change to the agent
-# permission boundary is merged by a human whoever wrote it, so an agent pull
-# request that touches those paths and was merged by a bot, an app or an
-# unknown account fails. A missing or incomplete signature line, and a commit
-# with no Signed-off-by trailer, are reported in the table and not failed: no
-# document here makes either a rule, and a red run for an unwritten rule
-# would be this workflow inventing policy.
+# Exactly one finding fails the run, because it is the one merge rule this
+# repository states: CONTRIBUTING.md and docs/risk-tiers.md say a change to
+# `.github/rulesets/**` or `.github/CODEOWNERS` is merged by a person whoever
+# wrote it, so an agent pull request that touches those paths and was merged
+# by a bot, an app or an unknown account fails. An agent-boundary change is
+# listed in the table and not failed: it merges after CI and the review by the
+# hive (owner decision of 2026-11-23). A missing or incomplete signature
+# line, and a commit with no Signed-off-by trailer, are reported in the table
+# and not failed: no document here makes either a rule, and a red run for an
+# unwritten rule would be this workflow inventing policy.
 #
 # It never writes: the token reads pull requests and nothing else, nothing is
 # checked out, and no action runs, so there is nothing to pin.
@@ -134,8 +136,10 @@ jobs:
                   and test("(^| )model=[^ ]+")))
               | first;
             # The agent permission boundary in docs/risk-tiers.md, Tier 2:
-            # the permission table and the PreToolUse guard.
+            # the permission table and the PreToolUse guard. Listed, not failed.
             def boundary: test("^(\\.claude/settings\\.json$|\\.claude/hooks/)");
+            # The paths a person has to merge (CONTRIBUTING.md). Only these fail.
+            def person_only: test("^\\.github/(rulesets/|CODEOWNERS$)");
             def human: (.mergedBy != null) and (.mergedBy.is_bot | not)
               and (.mergedBy.login | (endswith("[bot]") or startswith("app/")) | not);
             # A merge commit is left out: updating a branch from main
@@ -174,12 +178,13 @@ jobs:
                   commits: ($d.commits | length),
                   authored: ([$d.commits[] | select(merge($own; $pr.baseRefName) | not)] | length),
                   unsigned: [$d.commits[] | select(merge($own; $pr.baseRefName) | not) | select(.message | test("(^|\n)Signed-off-by: ") | not) | .sha[:7]],
-                  boundary: ([$d.files[] | select(boundary)] | unique)
+                  boundary: ([$d.files[] | select(boundary)] | unique),
+                  person_only: ([$d.files[] | select(person_only)] | unique)
                 };
             def findings:
               [ .[]
-                | select((.boundary | length) > 0 and (.merged_by_human | not))
-                | "#\(.number): touches the agent permission boundary and was merged by \(.merged_by), not a human (CONTRIBUTING.md, docs/risk-tiers.md Tier 2)" ];
+                | select((.person_only | length) > 0 and (.merged_by_human | not))
+                | "#\(.number): touches \(.person_only | map("`\(.)`") | join(", ")) and was merged by \(.merged_by), not a human (CONTRIBUTING.md, docs/risk-tiers.md Tier 2)" ];
             def cell: tostring | gsub("\\|"; "\\|");
             map(row)
             | . as $rows
@@ -201,7 +206,7 @@ jobs:
                       "Reported, not failed: \([$rows[] | select(.signature == null)] | length) without a complete signature line, \([$rows[] | select((.unsigned | length) > 0)] | length) with a commit lacking Signed-off-by.",
                       "" ]
                   + (if ($rows | findings | length) == 0
-                      then [ "No agent pull request that touched the agent permission boundary was merged by a bot." ]
+                      then [ "No agent pull request that touched `.github/rulesets/**` or `.github/CODEOWNERS` was merged by a bot." ]
                       else [ "#### Findings", "" ] + ($rows | findings | map("- " + .))
                     end)
                   | join("\n")
@@ -211,6 +216,6 @@ jobs:
           jq -r .report result.json | tee -a "$GITHUB_STEP_SUMMARY"
           findings="$(jq '.findings | length' result.json)"
           if [ "$findings" -gt 0 ]; then
-            echo "::error::$findings agent pull request(s) merged since $SINCE broke the human-merge rule for the agent permission boundary; see the run summary"
+            echo "::error::$findings agent pull request(s) merged since $SINCE broke the human-merge rule for .github/rulesets/** or .github/CODEOWNERS; see the run summary"
             exit 1
           fi

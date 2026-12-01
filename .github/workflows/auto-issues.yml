@@ -15,8 +15,8 @@ name: Auto issues
 # The two monthly workflows are watched too. `Release MCPB` fails its
 # scheduled run when main still carries the last release's version (nobody ran
 # `prepare` that month), and `Agent audit trail` fails when an agent pull
-# request touched the agent boundary and was merged by a bot. Either run is
-# red in the Actions tab and nowhere else. `Nightly compliance` is the other
+# request touched the ruleset or CODEOWNERS and was merged by a bot. Either
+# run is red in the Actions tab and nowhere else. `Nightly compliance` is the other
 # scheduled workflow, and it opens its own drift issue.
 #
 # `workflows:` lists `name:` values, not file names; renaming a watched
@@ -99,7 +99,7 @@ jobs:
               next='The usual cause is that pyproject.toml and manifest.json still carry the version of the last release. Run `Release MCPB` by hand with `prepare` ticked, merge the version-bump pull request it links, then run it again without `prepare`. The failed step in the run log says which check refused.'
               ;;
             "Agent audit trail")
-              next='An agent pull request that touched the agent boundary (`.claude/settings.json`, `.claude/hooks/**`) was merged by a bot, an app or an unknown account. The run summary names it.'
+              next='An agent pull request that touched `.github/rulesets/**` or `.github/CODEOWNERS` was merged by a bot, an app or an unknown account. The run summary names it.'
               ;;
             *)
               next='Open the run and read the failed step.'

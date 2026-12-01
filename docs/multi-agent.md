@@ -176,10 +176,11 @@ and their checks; anything carrying `hold` (outreach pull requests) waits until 
   Expect `true` and `protect main	active`.
 - **Risk tiers set how hard a person looks.** Each pull request names its tier
   in the body. See [`risk-tiers.md`](risk-tiers.md).
-- **An agent's permission boundary needs a person.** A change to
-  `.claude/settings.json` or `.claude/hooks/**` is read and merged by a human,
-  whoever wrote it (`CONTRIBUTING.md`, risk-tier 2). An agent must not widen
-  its own boundary ([`SECURITY-AI.md`](SECURITY-AI.md)).
+- **Two paths need a person to merge.** Only changes to `.github/rulesets/**`
+  and `.github/CODEOWNERS` do, whoever wrote them (`CONTRIBUTING.md`). A change
+  to `.claude/settings.json` or `.claude/hooks/**` merges after CI and the
+  hive's review. An agent must not widen its own boundary
+  ([`SECURITY-AI.md`](SECURITY-AI.md)).
 - **An outside commenter cannot start the write-capable workflow.** The
   `ai-fix.yml` gate above is what keeps them from using its `contents: write`.
 

@@ -215,6 +215,11 @@ still apply to the pull request; this section only removes the question.
 - **Fixing a red scheduled run.** When a scheduled or nightly run fails and
   the cause is in this repository (a script, a test, a pin, a timeout), fix
   it. File for the owner only when the fix needs something in the list below.
+- **Who merges what (decided 2026-11-23).** A person merges only
+  `.github/rulesets/**` and `.github/CODEOWNERS`. Agent-guard changes
+  (`.claude/settings.json`, `.claude/hooks/**`) merge on green CI plus the
+  hive's reviewer, with no hand merge. This settles who merges; the list of
+  things to ask first, below, still holds.
 
 Always ask the owner first for:
 

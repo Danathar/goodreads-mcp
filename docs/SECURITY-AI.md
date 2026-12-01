@@ -52,10 +52,10 @@ this rule.
 
 **Never widen your own boundary.** `.claude/settings.json` (the permission
 table) and `.claude/hooks/**` (the `PreToolUse` guard) decide what an agent can
-reach without a prompt. A change to either goes to a human to read and merge,
-never on a green suite alone. The guard's tests are its own tables, so a change
-can weaken the guard and its tests together and still pass. See
-[risk tiers](risk-tiers.md), Tier 2.
+reach without a prompt. A change to either merges after CI passes and the
+hive's reviewer has read it, never on a green suite alone. The guard's tests
+are its own tables, so a change can weaken the guard and its tests together and
+still pass. See [risk tiers](risk-tiers.md), Tier 2.
 
 **Never push to `main`.** Every change goes through a pull request that a
 person merges; `release.yml` publishes what `main` carries at its next run,
@@ -199,8 +199,9 @@ record back once a month, with a token that can only read pull requests, and
 lists each merged agent pull request in the run summary with who merged it, its
 signature, how many commits carry a `Signed-off-by` trailer, and any change to
 `.claude/settings.json` or `.claude/hooks/**`. It fails on one thing: an agent
-pull request touching those paths that a bot or app merged, because the rule
-above says a human merges them. A missing signature or trailer is reported and
+pull request touching `.github/rulesets/**` or the CODEOWNERS file that a bot
+or app merged, because a person merges those
+([risk tiers](risk-tiers.md)). A missing signature or trailer is reported and
 not failed, since nothing in this repository makes either a requirement.
 `agent-signature.yml` checks the signature earlier, while an agent pull request
 (opened by the Hive app, or on an `ai-fix/` branch) is still open and its body

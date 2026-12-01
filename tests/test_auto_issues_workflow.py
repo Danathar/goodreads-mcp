@@ -451,6 +451,14 @@ def test_a_failed_release_says_how_to_bump_the_version(tmp_path: Path):
 
 
 @needs_jq
+def test_a_failed_audit_names_the_paths_a_person_has_to_merge(tmp_path: Path):
+    _, calls = _report_scheduled(tmp_path, [], "Agent audit trail")
+    body = _flag(calls[-1], "--body")
+    assert "touched `.github/rulesets/**` or `.github/CODEOWNERS` was merged by a bot" in body
+    assert ".claude/" not in body
+
+
+@needs_jq
 def test_a_second_scheduled_failure_comments_on_the_bot_issue(tmp_path: Path):
     issues = [
         _issue(4, "Scheduled run failing: Release MCPB", "someone"),
