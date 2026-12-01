@@ -461,6 +461,8 @@ _LITERALS = {
     "@mcp.tool(annotations=_READ_ONLY)": _SERVER_PY,
     "prepare": _RELEASE,  # the workflow_dispatch input and the job (#165)
     "YYYY.M.PATCH": _RELEASE,
+    # No such file is committed; the audit is what watches for it.
+    ".github/CODEOWNERS": _ROOT / ".github" / "workflows" / "agent-audit.yml",
 }
 # Commands; each is checked where it runs, not here.
 _COMMANDS = {

@@ -43,13 +43,15 @@ Covers: new or changed `@mcp.tool` functions; `_MAX_*` / `_PAGE_SIZE` caps;
   and the release workflow tags it and never sets it
 - Workflow changes: state what was verified and what couldn't be (a cron
   schedule can't be proven before it fires)
-- `.claude/settings.json` or `.claude/hooks/**`: a human reads the diff and
-  merges it; a green suite is not enough on its own
+- `.claude/settings.json` or `.claude/hooks/**`: merges after CI passes and
+  the hive's reviewer has read the diff; a green suite is not enough on its own
+- `.github/rulesets/**` and `.github/CODEOWNERS`: a person merges the change.
+  No other path has to be merged by a person
 - `.github/rulesets/**`: the file defines the live ruleset that keeps `main`
   behind a pull request. Loosening it and updating the live ruleset from it
   reopens the direct push; see [branch protection](branch-protection.md)
 
-### Why the agent boundary needs a human
+### Why the agent boundary needs a review
 
 `.claude/settings.json` is the permission table and `.claude/hooks/guard-bash.py`
 is the `PreToolUse` guard that keeps the allow-listed verbs from reaching past
@@ -59,7 +61,9 @@ CI stays green, because the guard's tests are its own tables in
 `tests/test_agent_permissions.py`: one pull request can relax a refusal and drop
 the row that pinned it. That is the silent failure Tier 1 exists for, so a
 passing suite does not count as review here. Every way past the guard found so
-far (#60, #71, #115, #120) was a one-line difference.
+far (#60, #71, #115, #120) was a one-line difference. The review is the hive's
+reviewer; a person does not have to merge these changes (owner's decision of
+2026-11-23).
 
 ## Tier 3 — contained
 

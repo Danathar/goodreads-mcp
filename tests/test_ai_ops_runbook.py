@@ -517,7 +517,9 @@ def test_the_audit_section_states_the_schedule_and_the_hand_run():
 def test_the_audit_section_names_the_boundary_the_job_tests():
     section = _audit_section()
     body = _audit_body()
-    assert "touched `.claude/settings.json` or `.claude/hooks/**`" in section
+    assert "touched `.github/rulesets/**` or `.github/CODEOWNERS`" in section
+    assert r'def person_only: test("^\\.github/(rulesets/|CODEOWNERS$)");' in body
+    assert "Changes to `.claude/settings.json` and `.claude/hooks/**` are shown in the table" in section
     assert r'def boundary: test("^(\\.claude/settings\\.json$|\\.claude/hooks/)");' in body
     assert "was merged by a bot, an app or an unknown account" in section
     assert 'endswith("[bot]") or startswith("app/")' in body
@@ -530,7 +532,7 @@ def test_the_audit_fails_for_the_one_finding_the_section_names():
     assert "are listed in the summary but do not fail it" in section
     body = _audit_body()
     assert len(re.findall(r"\bexit 1\b", body)) == 1
-    assert 'select((.boundary | length) > 0 and (.merged_by_human | not))' in body
+    assert 'select((.person_only | length) > 0 and (.merged_by_human | not))' in body
 
 
 def test_the_audit_section_lists_every_way_the_step_stops_with_exit_2():

@@ -259,8 +259,10 @@ Stop it, smallest step first:
    merged recently: `gh pr list --state merged --limit 10`.
 
 A PR that touches `.claude/settings.json` or `.claude/hooks/**` is a change to
-the agent permission boundary; read it line by line and merge it yourself or not
-at all ([risk-tiers.md](risk-tiers.md), Tier 2).
+the agent permission boundary; it merges after CI and the hive's review, so
+close a misbehaving one (step 2) before then. Only `.github/rulesets/**` and
+`.github/CODEOWNERS` wait for a person to merge
+([risk-tiers.md](risk-tiers.md), Tier 2).
 
 ## `guard-bash` refusals
 
@@ -296,10 +298,11 @@ pytest tests/test_agent_permissions.py -q
 [`agent-audit.yml`](../.github/workflows/agent-audit.yml) runs monthly (05:23
 UTC on the 1st) or by hand, reads every pull request merged in the window, and
 writes one row per agent pull request to the run summary. It fails for one
-finding: an agent pull request that touched `.claude/settings.json` or
-`.claude/hooks/**` and was merged by a bot, an app or an unknown account.
-Missing signature lines and commits without `Signed-off-by` are listed in the
-summary but do not fail it; a merge commit from updating a branch from `main`
+finding: an agent pull request that touched `.github/rulesets/**` or
+`.github/CODEOWNERS` and was merged by a bot, an app or an unknown account.
+Changes to `.claude/settings.json` and `.claude/hooks/**` are shown in the
+table and do not fail it. Missing signature lines and commits without
+`Signed-off-by` are listed in the summary but do not fail it; a merge commit from updating a branch from `main`
 is not counted as missing the trailer. A merge is treated as one only on a
 pull request into `main`, and only when every parent after the first is
 outside the pull request's own commits. So merging another unmerged branch in
@@ -314,7 +317,7 @@ gh run view <run id> --log-failed
 ```
 
 **What to do.** For a finding, open the named pull request and read the change
-to the permission boundary line by line, as if it were unmerged. If it should
+to the ruleset or CODEOWNERS line by line, as if it were unmerged. If it should
 not have landed, revert it in a pull request you merge yourself, then find out
 how a bot merged it ([An agent PR misbehaves](#an-agent-pr-misbehaves), step 5).
 For the 500 cap, re-run with a later `since`. That run covers only the newer

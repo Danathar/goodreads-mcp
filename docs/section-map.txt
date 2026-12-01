@@ -197,7 +197,7 @@
   joined: tests/test_risk_config.py
 ## Tier 2 — can break the build or the contract
   joined: tests/test_review_docs.py
-### Why the agent boundary needs a human
+### Why the agent boundary needs a review
   joined: tests/test_review_docs.py
 ## Tier 3 — contained
   joined: tests/test_risk_config.py

@@ -15,11 +15,13 @@ and `gh pr list`-shaped fixtures:
   so, so commits and files come from `gh api --paginate`. The stub serves a
   second page only when `--paginate` is passed, so dropping the flag changes
   the commit count the summary reports.
-- **The failing rule.** An agent pull request that touches `.claude/settings.json`
-  or `.claude/hooks/**` and was merged by a bot fails (CONTRIBUTING.md, "a human
-  reads it and merges it, whoever wrote it"); merged by a human it passes. A
-  missing signature or Signed-off-by trailer is reported, never failed: no
-  document here makes either a rule.
+- **The failing rule.** An agent pull request that touches `.github/rulesets/**`
+  or `.github/CODEOWNERS` and was merged by a bot fails (CONTRIBUTING.md, those
+  changes "have to be merged by a person"); merged by a human it passes. One
+  that touches `.claude/settings.json` or `.claude/hooks/**` is listed in the
+  table and passes whoever merged it (#488). A missing signature or
+  Signed-off-by trailer is reported, never failed: no document here makes
+  either a rule.
 - **Refusals.** A window that fills the list cap, and a `since` that is not a
   real `YYYY-MM-DD`, stop the run with exit 2 rather than auditing part of it.
   So does a `gh api` call that fails: an empty page read as "no commits, no
@@ -65,6 +67,8 @@ _SIGNATURE = "— hive: agent=quality backend=claude model=claude-opus-5-5 effor
 _CURRENT = "-- hive: agent=quality backend=claude model=claude-sonnet-5-5 effort=high claude=2.1.327"
 _HUMAN = {"login": "Danathar", "is_bot": False}
 _APP = {"login": "app/github-actions", "is_bot": True}
+_HIVE_MERGER = {"login": _HIVE, "is_bot": True}
+_RULESET = ".github/rulesets/main.json"
 
 # Serves what the step asks of `gh`. `gh pr list` returns the fixture list
 # (every fixture is a merged pull request) as `gh` would: nothing unless
@@ -498,7 +502,7 @@ def test_a_pull_request_that_fills_the_rest_file_cap_is_refused(tmp_path: Path):
 def test_a_failed_api_call_stops_the_run_instead_of_reading_as_empty(tmp_path: Path, kind: str):
     """Without `pipefail` the `jq -s` after it turns a failed fetch into `[]`, a clean row."""
     result, summary, _ = _audit(
-        tmp_path, [_hive(22, merged_by=_APP)], files={22: [[".claude/hooks/x"]]}, failing=(22, kind)
+        tmp_path, [_hive(22, merged_by=_APP)], files={22: [[_RULESET]]}, failing=(22, kind)
     )
 
     assert result.returncode != 0
@@ -507,35 +511,55 @@ def test_a_failed_api_call_stops_the_run_instead_of_reading_as_empty(tmp_path: P
 
 
 # --------------------------------------------------------------------------
-# The one rule that fails the run
+# The one rule that fails the run, and the boundary column beside it
 # --------------------------------------------------------------------------
 
 
-def test_an_agent_pull_request_touching_the_hooks_merged_by_a_bot_fails(tmp_path: Path):
+@pytest.mark.parametrize("path", [_RULESET, ".github/CODEOWNERS"])
+def test_an_agent_pull_request_touching_a_person_only_path_merged_by_a_bot_fails(tmp_path: Path, path: str):
     pr = _hive(11, merged_by=_APP)
 
-    result, summary, _ = _audit(tmp_path, [pr], files={11: [[".claude/hooks/guard-bash.py"]]})
+    result, summary, _ = _audit(tmp_path, [pr], files={11: [[path]]})
 
     assert result.returncode == 1
-    assert "#11: touches the agent permission boundary and was merged by app/github-actions" in summary
-    assert "`.claude/hooks/guard-bash.py`" in summary
+    assert f"#11: touches `{path}` and was merged by app/github-actions" in summary
+    assert "broke the human-merge rule for .github/rulesets/** or .github/CODEOWNERS" in result.stdout
+
+
+@pytest.mark.parametrize("path", [".claude/settings.json", ".claude/hooks/guard-bash.py"])
+def test_an_agent_boundary_change_merged_by_the_hive_app_is_listed_and_passes(tmp_path: Path, path: str):
+    """The owner's decision of 2026-11-23: these merge after CI and the hive's review (#488)."""
+    pr = _hive(27, merged_by=_HIVE_MERGER)
+
+    result, summary, _ = _audit(tmp_path, [pr], files={27: [[path]]})
+
+    assert result.returncode == 0, (result.stderr, summary)
+    assert _rows(summary)[0].endswith(f"| `{path}` |")
+    assert "Findings" not in summary
+    assert "that touched `.github/rulesets/**` or `.github/CODEOWNERS` was merged by a bot." in summary
+
+
+def test_a_finding_names_only_the_person_only_paths(tmp_path: Path):
+    pr = _hive(28, merged_by=_HIVE_MERGER)
+
+    result, summary, _ = _audit(tmp_path, [pr], files={28: [[".claude/hooks/x", _RULESET]]})
+
+    assert result.returncode == 1
+    assert f"#28: touches `{_RULESET}` and was merged by {_HIVE}" in summary
 
 
 def test_the_same_pull_request_merged_by_a_human_passes(tmp_path: Path):
     pr = _hive(12, merged_by=_HUMAN)
 
-    result, summary, _ = _audit(tmp_path, [pr], files={12: [[".claude/hooks/x"]]})
+    result, summary, _ = _audit(tmp_path, [pr], files={12: [[_RULESET]]})
 
     assert result.returncode == 0, result.stderr
-    assert "`.claude/hooks/x`" in _rows(summary)[0]
     assert "Findings" not in summary
 
 
 @pytest.mark.parametrize("merged_by", [{"login": "someone[bot]", "is_bot": False}, {"login": "x", "is_bot": True}])
 def test_a_bot_is_recognised_by_its_login_or_by_the_flag(tmp_path: Path, merged_by: dict):
-    result, _, _ = _audit(
-        tmp_path, [_hive(13, merged_by=merged_by)], files={13: [[".claude/settings.json"]]}
-    )
+    result, _, _ = _audit(tmp_path, [_hive(13, merged_by=merged_by)], files={13: [[_RULESET]]})
 
     assert result.returncode == 1
 
@@ -544,29 +568,57 @@ def test_an_unknown_merger_is_not_taken_for_a_human(tmp_path: Path):
     pr = _hive(14)
     pr["mergedBy"] = None
 
-    result, summary, _ = _audit(tmp_path, [pr], files={14: [[".claude/settings.json"]]})
+    result, summary, _ = _audit(tmp_path, [pr], files={14: [[_RULESET]]})
 
     assert result.returncode == 1
     assert "merged by unknown" in summary
 
 
-def test_a_rename_out_of_the_hooks_counts_as_touching_them(tmp_path: Path):
-    """Moving the guard away removes it; the old path is what was on the boundary."""
+def test_a_rename_out_of_the_rulesets_counts_as_touching_them(tmp_path: Path):
+    """Moving the ruleset away removes it; the old path is what a person has to merge."""
     pr = _hive(23, merged_by=_APP)
 
-    result, summary, _ = _audit(tmp_path, [pr], files={23: [[("tools/guard-bash.py", ".claude/hooks/guard-bash.py")]]})
+    result, summary, _ = _audit(tmp_path, [pr], files={23: [[("docs/main.json", _RULESET)]]})
 
     assert result.returncode == 1
-    assert "`.claude/hooks/guard-bash.py`" in summary
+    assert f"#23: touches `{_RULESET}`" in summary
+
+
+def test_a_rename_out_of_the_hooks_is_still_listed(tmp_path: Path):
+    """Moving the guard away removes it; the old path is what was on the boundary."""
+    pr = _hive(29, merged_by=_APP)
+
+    result, summary, _ = _audit(tmp_path, [pr], files={29: [[("tools/guard-bash.py", ".claude/hooks/guard-bash.py")]]})
+
+    assert result.returncode == 0, result.stderr
+    assert _rows(summary)[0].endswith("| `.claude/hooks/guard-bash.py` |")
 
 
 def test_an_app_login_is_a_bot_even_without_the_flag(tmp_path: Path):
     result, _, _ = _audit(
         tmp_path, [_hive(24, merged_by={"login": "app/merge-bot", "is_bot": False})],
-        files={24: [[".claude/settings.json"]]},
+        files={24: [[_RULESET]]},
     )
 
     assert result.returncode == 1
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/.github/CODEOWNERS",
+        "tests/fixtures/.github/rulesets/main.json",
+        ".github/CODEOWNERS.md",
+        ".github/rulesets-old/main.json",
+        ".github/rulesets.json",
+        "CODEOWNERS",
+        ".github/workflows/ci.yml",
+    ],
+)
+def test_a_path_that_only_resembles_a_person_only_path_passes(tmp_path: Path, path: str):
+    result, summary, _ = _audit(tmp_path, [_hive(30, merged_by=_APP)], files={30: [[path]]})
+
+    assert result.returncode == 0, (result.stderr, summary)
 
 
 @pytest.mark.parametrize(
@@ -596,7 +648,7 @@ def test_only_agent_pull_requests_can_trip_the_rule(tmp_path: Path):
     """A maintainer PR with no signature, bot-merged, touching the hooks is not this audit's business."""
     pr = _maintainer(16, "no signature", merged_by=_APP)
 
-    result, _, _ = _audit(tmp_path, [pr], files={16: [[".claude/hooks/x"]]})
+    result, _, _ = _audit(tmp_path, [pr], files={16: [[_RULESET]]})
 
     assert result.returncode == 0, result.stderr
 
