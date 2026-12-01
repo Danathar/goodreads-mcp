@@ -51,7 +51,7 @@ OPTIONAL_FIELDS = {"wraps"}
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "81f04d008e906570bbbadcf998270e87a50663987a77c6dce1397f5055892e55"
+CANONICAL_SHA256 = "428afae57511688ac6bc1b17fab9947fcf5f5e2c48261bf1556bfb00cd712782"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The
