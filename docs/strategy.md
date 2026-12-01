@@ -26,7 +26,9 @@ Three things follow from that:
    ([`maintenance.md`](maintenance.md)).
 2. **It fails loudly.** `WAFChallenge`, `LoginRequired` and `GraphQLError` are
    raised instead of feeding bad markup to a parser.
-3. **A person reads every change.** Agents may propose; a human merges
+3. **Every change is checked before it lands.** Agents propose; Hive's merge
+   lane merges after CI and review. A person merges only
+   `.github/rulesets/**` and `.github/CODEOWNERS`
    ([`maintenance.md`](maintenance.md), [risk tiers](risk-tiers.md)).
 
 ## What it deliberately will not do

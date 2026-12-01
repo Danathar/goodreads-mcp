@@ -22,10 +22,10 @@ with `contents: write` again.
 
 ## Why it matters here
 
-The README says a human reviews and merges everything, and every gate in this
-repository assumes that: the hold label, the [review rubric](review-rubric.md),
-the [risk tiers](risk-tiers.md) and the coverage gate in `ci.yml` all sit behind
-a pull request. Nothing makes anyone open one.
+Every gate in this repository assumes a pull request: the hold label, the
+[review rubric](review-rubric.md), the [risk tiers](risk-tiers.md) and the
+coverage gate in `ci.yml` all sit behind one. None of them makes anyone open
+one.
 
 Two tokens here can write `main`:
 
@@ -63,8 +63,9 @@ does:
   What 0 still enforces is that every change arrives as a pull request, and
   the required check below makes it one that passed `test`. It does not make
   the merger a person: a token that can write contents, like the Hive App's,
-  could merge a green pull request through the API. Until there is a second
-  reviewer, who presses merge is a rule, not a setting.
+  could merge a green pull request through the API. That a person merges changes
+  to `.github/rulesets/**` and `.github/CODEOWNERS`, and no other path needs one
+  ([risk tiers](risk-tiers.md)), is a rule, not a setting.
 - **One required check, `test`.** It is the job in `ci.yml`, which runs on
   every pull request to `main` with no path filter, so no pull request waits
   for a check that never starts. `release` runs on a schedule or by hand and `labeler`
