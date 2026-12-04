@@ -362,14 +362,35 @@ def test_ci_itself_still_runs_on_pushes_to_main():
     assert re.search(r"^  push:\n    branches: \[main\]$", _text_of(_CI), re.M)
 
 
-def test_only_a_failed_push_or_scheduled_run_gets_a_job():
+@pytest.mark.parametrize(
+    "event, conclusion, reports",
+    [
+        ("push", "failure", True),
+        ("push", "timed_out", True),
+        ("push", "startup_failure", True),
+        ("push", "success", False),
+        # A run superseded by a newer one.
+        ("push", "cancelled", False),
+        ("schedule", "failure", True),
+        ("schedule", "timed_out", True),
+        ("schedule", "startup_failure", True),
+        # What GitHub calls a run whose job was stopped by its `timeout-minutes`.
+        ("schedule", "cancelled", True),
+        ("schedule", "success", False),
+        ("schedule", "skipped", False),
+        ("pull_request", "failure", False),
+        ("pull_request", "cancelled", False),
+        ("workflow_dispatch", "failure", False),
+        ("workflow_dispatch", "cancelled", False),
+    ],
+)
+def test_only_a_red_push_or_scheduled_run_gets_a_job(event: str, conclusion: str, reports: bool):
     """`completed` also covers success, cancellation, and pull-request runs."""
     condition = re.search(r"^    if: (.+)$", _WORKFLOW.text, re.M)
     assert condition
-    assert condition.group(1).split(" && ") == [
-        "contains(fromJSON('[\"failure\", \"timed_out\", \"startup_failure\"]'), github.event.workflow_run.conclusion)",
-        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')",
-    ]
+    context = {"github.event.workflow_run.event": event, "github.event.workflow_run.conclusion": conclusion}
+    # No `needs:` here, so the implicit `success()` has nothing to fail on.
+    assert _workflow_steps.condition_is_true(condition.group(1), context, []) is reports
 
 
 def test_each_step_reports_one_kind_of_run():
@@ -414,7 +435,7 @@ _SCHEDULED_ENV = {
 }
 
 
-def _report_scheduled(tmp_path: Path, issues: list[dict], workflow: str):
+def _report_scheduled(tmp_path: Path, issues: list[dict], workflow: str, conclusion: str = "failure"):
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
     log = tmp_path / "argv"
@@ -426,7 +447,7 @@ def _report_scheduled(tmp_path: Path, issues: list[dict], workflow: str):
         _WORKFLOW.body(_SCHEDULED_STEP),
         tmp_path,
         path_dirs=[stubs],
-        env={**_SCHEDULED_ENV, "WORKFLOW_NAME": workflow, "FIXTURE": str(fixture)},
+        env={**_SCHEDULED_ENV, "WORKFLOW_NAME": workflow, "CONCLUSION": conclusion, "FIXTURE": str(fixture)},
     )
     return result, [record[1:] for record in _argv(log)]
 
@@ -442,6 +463,20 @@ def test_a_failed_scheduled_run_opens_an_issue_named_for_its_workflow(tmp_path: 
     body = _flag(create, "--body")
     assert f"The scheduled `{workflow}` run failed on 2026-10-01." in body
     assert "Run: https://github.com/Danathar/goodreads-mcp/actions/runs/777" in body
+
+
+@needs_jq
+@pytest.mark.parametrize("workflow", ["Release MCPB", "Agent audit trail"])
+def test_a_cancelled_scheduled_run_is_reported_as_cancelled(tmp_path: Path, workflow: str):
+    result, calls = _report_scheduled(tmp_path, [], workflow, conclusion="cancelled")
+    assert result.returncode == 0, result.stderr
+    create = calls[-1]
+    assert create[:2] == ["issue", "create"]
+    assert _flag(create, "--title") == f"Scheduled run failing: {workflow}"
+    body = _flag(create, "--body")
+    assert f"The scheduled `{workflow}` run was cancelled on 2026-10-01." in body
+    assert "A job that runs past its time limit ends `cancelled`" in body
+    assert "with `prepare` ticked" not in body
 
 
 @needs_jq
@@ -473,5 +508,6 @@ def test_the_scheduled_step_reads_every_event_field_from_env():
     step = _WORKFLOW.step(_SCHEDULED_STEP)
     assert not _workflow_steps.EXPR.search(step.run or "")
     assert step.env["WORKFLOW_NAME"] == "${{ github.event.workflow_run.name }}"
+    assert step.env["CONCLUSION"] == "${{ github.event.workflow_run.conclusion }}"
     assert step.env["HEAD_SHA"] == "${{ github.event.workflow_run.head_sha }}"
     assert step.env["RUN_URL"] == "${{ github.event.workflow_run.html_url }}"
