@@ -184,10 +184,10 @@ has no entry, or an entry loses a word declared for it. It does not prove an
 entry true. In the list, a guarded command is `pytest`, `git status`,
 `git diff` or `git log`.
 
-- **comment**: the guard reads no comment character, so the words of a trailing
-  comment are checked like any other argument. A comment with an apostrophe
-  opens a quote that never closes, and a string that names `git` or `pytest`
-  and cannot be split into words is refused, even the harmless
+- **comment**: the guard reads no comment character, so it reads the text of a
+  trailing comment as more of the command. A lone apostrophe there opens a
+  quote that never closes, and a string that names `git` or `pytest` and cannot
+  be split into words is refused, even the harmless
   `git log -1 # it's the last one`.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
