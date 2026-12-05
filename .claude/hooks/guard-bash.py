@@ -1478,7 +1478,7 @@ def _check_unlisted_program(
                 start = index
                 while start > 1 and _ASSIGNMENT_RE.match(words[start - 1]):
                     start -= 1
-                _check_command(env + words[start:], cwd, redirections, made)
+                _check_command(env + words[start:], cwd, redirections, made=made)
             for text in _command_strings(words[index]):
                 inner = text
                 try:
@@ -1514,7 +1514,7 @@ def _check_unlisted_program(
 
 
 def _check_command(
-    words: list[str], cwd: Path, inherited: list[str] | None = None, made: bool = False
+    words: list[str], cwd: Path, inherited: list[str] | None = None, *, made: bool
 ) -> None:
     # Redirections first: bash lets one stand in front of the command name, so
     # taking them out is what makes the word after them the verb rather than
@@ -2109,7 +2109,7 @@ def _without_comments(command: str) -> str:
                 quote = ""
         elif ch == "#" and word_start:
             newline = command.find("\n", i)
-            i = len(command) if newline < 0 else newline
+            i = len(command) if newline == -1 else newline
             continue
         elif ch == "\\":
             end += 1
@@ -2129,8 +2129,7 @@ def _without_comments(command: str) -> str:
             delimiter, tabs, end = _here_delimiter(command, i + 2)
             if delimiter:
                 pending.append((delimiter, tabs))
-            word_start = False
-        elif ch == "\n" and pending:
+        elif ch == "\n":
             out.append(ch)
             i = _here_bodies_end(command, end, pending)
             pending = []

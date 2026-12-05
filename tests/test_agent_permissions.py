@@ -1456,6 +1456,72 @@ def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
     assert calls == ["git status --short"]
 
 
+@pytest.mark.parametrize(
+    ("command", "uncommented"),
+    [
+        # A `#` that starts a word outside quotes runs to the end of its line.
+        ("#c\nx", "\nx"),
+        ("x #c", "x "),
+        ("x;#c\ny", "x;\ny"),
+        ("x a#b", "x a#b"),
+        # Quoted text stays, and a backslash escapes in double quotes only.
+        ("'a #c'", "'a #c'"),
+        ("' #c'", "' #c'"),
+        ('"a" #c', '"a" '),
+        ('"a\\" #b" #c', '"a\\" #b" '),
+        ('"\\a" #c', '"\\a" '),
+        ("'a\\' #c", "'a\\' "),
+        # An escaped character opens no quote and stays part of its word.
+        ("\\' #c", "\\' "),
+        ("x \\a#c", "x \\a#c"),
+        # `$$` is the shell's PID, so the quote after it is a plain one.
+        ("$$' #c'", "$$' #c'"),
+        ("$$'a\\' #c", "$$'a\\' "),
+        ("x $$#c", "x $$#c"),
+        # A `$'...'` string ends at its own unescaped quote.
+        ("$'a\\'b' #c", "$'a\\'b' "),
+        ("$'' #c", "$'' "),
+        ("$'a'#c", "$'a'#c"),
+        # `<<<` is a here-string and has no body.
+        ("cat <<<#c\nx", "cat <<<\nx"),
+        ("cat <<<<E\nb\nE\nx", "cat <<<<E\nb\nE\nx"),
+        # A shift with no word after it starts no body.
+        ("(( 1 << (2) )) # c\nx\n\ny", "(( 1 << (2) )) \nx\n\ny"),
+        # The line after a body starts a new word.
+        ("cat <<E\nE\n#c\nx", "cat <<E\n\nx"),
+    ],
+)
+def test_comments_are_taken_out_where_bash_reads_them(guard, command, uncommented):
+    assert guard._without_comments(command) == uncommented
+
+
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        ("E", ("E", False, 1)),
+        (" E x", ("E", False, 2)),
+        ("'E' x", ("E", False, 3)),
+    ],
+)
+def test_a_here_document_delimiter_is_read_as_one_word(guard, text, read):
+    assert guard._here_delimiter(text, 0) == read
+
+
+@pytest.mark.parametrize(
+    ("command", "start", "pending", "end"),
+    [
+        # The first line of a body may be empty.
+        ("\nE\nx", 0, [("E", False)], 3),
+        # Only `<<-` strips the tabs in front of the delimiter line.
+        ("\tE\nE\nx", 0, [("E", False)], 5),
+        # A final newline is not an empty line that ends a body.
+        ("a\n", 2, [("", False)], 2),
+    ],
+)
+def test_here_document_bodies_end_after_the_delimiter_line(guard, command, start, pending, end):
+    assert guard._here_bodies_end(command, start, pending) == end
+
+
 def test_operator_characters_join_only_when_adjacent(guard):
     assert guard._raw_tokens("a ( ( b") == ["a", "(", "(", "b"]
     assert guard._raw_tokens("a |&> b") == ["a", "|&>", "b"]
