@@ -401,6 +401,15 @@ _DENIED = [
     ("cd tests && popd && git log -1", "may move the shell out"),
     ("cd tests && cd ../.. && git log -1", "may move the shell out"),
     ("eval 'cd /tmp'; git diff -- x .env", "may move the shell out"),
+    # A link the same string makes is not on disk when the `cd` is read, so
+    # after any command that may make one, a relative `cd` leaves (#487)
+    ("ln -s / t && cd t && git diff -- x .env", "may move the shell out"),
+    ("ln -s /tmp t; cd t; git diff -- x .env", "may move the shell out"),
+    ("ln -s /tmp t; cd ./t; git log -1", "may move the shell out"),
+    ("true; cd tests; git log -1", "may move the shell out"),
+    # A wrapper behind another program is read with its own options (#487)
+    ("prlimit --nofile=64 env -C /tmp git diff -- x .env", "as a command of its own"),
+    ("sudo env GIT_EXTERNAL_DIFF=/tmp/x git diff", "as a command of its own"),
     # `command` with an option in front, and a quoted `eval` string, change
     # the environment of the commands after them as the bare spelling does
     # (#472)
@@ -511,6 +520,20 @@ _DENIED = [
     ("find / -maxdepth 0 -execdir git diff etc/passwd etc/hostname \\;", "where this guard cannot check it"),
     ("find /etc -name passwd -ok git diff {} +", "where this guard cannot check it"),
     ("unshare --wd=/ git diff etc/passwd etc/hostname", "where this guard cannot check it"),
+    # Programs that start their command in another directory or under another
+    # HOME (#487)
+    ("systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "where this guard cannot check it"),
+    ("systemd-run --user -P --working-directory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("systemd-run --user -P --setenv=HOME=/tmp git diff", "where this guard cannot check it"),
+    ("bwrap --bind / / --chdir /tmp git diff -- x .env", "where this guard cannot check it"),
+    ("bwrap --dev-bind / / --chdir=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("nsenter --wd=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("nsenter -w/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --directory /tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff", "where this guard cannot check it"),
+    ("flatpak-spawn --host env -C /tmp git diff -- x .env", "where this guard cannot check it"),
     ("/usr/bin/ionice -c3 git status", "where this guard cannot check it"),
     ("noglob flock /tmp/l pytest -p evil", "where this guard cannot check it"),
     ("nice -n 5 taskset -c 0 git log", "runs another command"),
@@ -859,6 +882,10 @@ _PERMITTED = [
     "chrt -o 0 echo hi",
     "ionice -c3 du -sh .",
     "unshare -r id",
+    "systemd-run --user -P ls",
+    "bwrap --bind / / ls",
+    "nsenter -t 1 ls",
+    "flatpak-spawn --host ls",
     "find . -name '*.py' -exec grep -n flock {} +",
     "find . -path ./.git -prune -o -name '*.py' -print",
     "git log --grep flock",
@@ -1066,6 +1093,8 @@ _PERMITTED = [
     "cd tests; git status",
     "cd ./tests && cd ./fixtures && git log -1",
     "pushd tests && git diff HEAD",
+    # A git read makes no directory, so a `cd` after it is read from the disk
+    "git status; cd tests; git log -1",
     "git log -1; cd /tmp",
     "eval 'TZ=UTC'; git log -1",
     "eval 'unset FOO'; git status",

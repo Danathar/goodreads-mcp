@@ -216,7 +216,10 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `pytest` is refused. A bare `cd`, `cd -`, `~`, a variable or a glob counts as
   leaving; `cd tests` does not, unless `CDPATH` is set. `git -C` with a
   directory outside the checkout is refused, and so is `env -C` in front of a
-  guarded command.
+  guarded command, also behind another program such as `prlimit`. After a
+  command that may make a link (`ln -s / t && cd t`), any relative `cd` counts
+  as leaving. `systemd-run`, `bwrap`, `nsenter` and `flatpak-spawn` start their
+  command in a directory of their own and are refused like `unshare`.
 - **environment**: an assignment that changes what a guarded command runs, such
   as `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`, is refused, and so is the
   same name exported earlier in the string.
@@ -259,8 +262,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `nohup`, `nice`, `timeout`, `stdbuf`, `xargs` or a path to `noglob` is
   refused in front of a guarded command, whatever its options. A bare `noglob`
   is stepped over and the command after it checked. `flock`, `watch`,
-  `taskset`, `chrt`, `unshare`, `ionice` and `find` are refused when the words
-  after them name `git` or `pytest`.
+  `taskset`, `chrt`, `unshare`, `ionice`, `find`, `systemd-run`, `bwrap`,
+  `nsenter` and `flatpak-spawn` are refused when the words after them name
+  `git` or `pytest`.
 - **write through git**: `--output=<path>` and `--output-file` make `git diff`
   or `git log` write a file, so both are refused
   (`git log -p --output=.env -1`).

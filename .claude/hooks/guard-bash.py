@@ -300,8 +300,11 @@ _WRAPPERS = frozenset(
 # command's name and returned, so the git command behind it was never checked.
 #
 # Their options are where the reach is, so they are not modelled: `chrt -o +0`
-# and `flock -n /tmp/l` take values that look like a command, `unshare --wd`
-# and `find -execdir` move the command out of this checkout, `find -exec ...
+# and `flock -n /tmp/l` take values that look like a command, `unshare --wd`,
+# `nsenter --wd`, `bwrap --chdir`, `flatpak-spawn --directory` and `find
+# -execdir` move the command out of this checkout, `systemd-run` starts it in
+# the home folder or under a `--setenv=HOME=...` of its own,
+# `flatpak-spawn --env=GIT_EXTERNAL_DIFF=...` sets what git runs, `find -exec ...
 # {}` hands it operands that are not in this string, and `watch` and
 # `flock -c` hand it to `sh -c` as one string. A guarded verb anywhere behind
 # one of these is refused whatever the wrapper's own arguments are; one that
@@ -315,6 +318,10 @@ _OPAQUE_WRAPPERS = frozenset(
         "unshare",
         "ionice",
         "find",
+        "systemd-run",
+        "bwrap",
+        "nsenter",
+        "flatpak-spawn",
     }
 )
 
@@ -1416,7 +1423,14 @@ def _check_unlisted_program(
         _spend()
         inner = ""
         try:
-            if _starts_guarded(words[index:]):
+            # A wrapper behind the program (`prlimit --nofile=64 env -C /tmp
+            # git diff ...`) is checked from the wrapper on, or its options
+            # (`env -C`, `env VAR=...`) would be skipped on the way to the git
+            # word behind them.
+            if _starts_guarded(words[index:]) or (
+                words[index].rpartition("/")[2] in _WRAPPERS
+                and _names_guarded(" ".join(words[index:]))
+            ):
                 inner = " ".join(words[index:])
                 checked += 1
                 if checked > _MAX_UNLISTED_INNER:
@@ -1520,10 +1534,11 @@ def _check_command(words: list[str], cwd: Path, inherited: list[str] | None = No
         raise Denied(
             f"`{words[0]}` runs `{hidden}` where this guard cannot "
             "check it. flock, watch, taskset, chrt, "
-            "unshare, ionice and find match no allow rule, so Claude Code asks "
+            "unshare, ionice, find, systemd-run, bwrap, nsenter and "
+            "flatpak-spawn match no allow rule, so Claude Code asks "
             "first in the default mode, but bypass and auto modes ask for "
             "nothing; and their own options can move the command out of this "
-            "checkout (`unshare --wd`, `find -execdir`), hand it operands that "
+            "checkout (`unshare --wd`, `systemd-run`, `find -execdir`), hand it operands that "
             "are not in this string (`find -exec ... {}`) or pass it to `sh -c` "
             "as one string (`watch`, `flock -c`). Run the command as a command "
             "of its own."
@@ -1733,7 +1748,23 @@ def _command_words(words: list[str]) -> list[str]:
     return words[i:]
 
 
-def _directory_change(words: list[str], cwd: Path, cdpath: bool) -> Path | str | None:
+def _makes_no_directory(words: list[str]) -> bool:
+    """Whether these words (see `_command_words`) can make no directory entry
+    a later `cd` of the same string could follow: a directory change, an
+    `eval` (its own commands are read next), or a plain git status, diff or
+    log, whose `--output` is refused on its own (#487).
+    """
+    return (
+        not words
+        or words[0] in _DIRECTORY_CHANGERS
+        or words[0] == "eval"
+        or (words[0] == "git" and words[1:2] and words[1] in _GIT_VERBS)
+    )
+
+
+def _directory_change(
+    words: list[str], cwd: Path, cdpath: bool, made: bool = False
+) -> Path | str | None:
     """Where a `cd` or `pushd` in these words moves the shell (#472).
 
     `words` are a simple command's (see `_command_words`). Returns None when
@@ -1745,6 +1776,12 @@ def _directory_change(words: list[str], cwd: Path, cdpath: bool) -> Path | str |
     name. With CDPATH set or named in the string, bash searches it for a
     relative name that does not start with `./`, so such a name leaves too.
     A literal path is resolved, symlinks included, against `cwd`.
+
+    `made` is set once an earlier command of the same string has run that may
+    have made or replaced a directory entry (`ln -s / t && cd t`): the path is
+    resolved from the disk as it is before the string runs, where `t` is not
+    there yet, while bash follows the link `ln` has made by then. After one,
+    only the project root, spelled as an absolute path, stays (#487).
     """
     shown = " ".join(words)
     assigned = False
@@ -1761,6 +1798,7 @@ def _directory_change(words: list[str], cwd: Path, cdpath: bool) -> Path | str |
         or any(ch in target for ch in (*_OPAQUE, *_GLOB))
         or (cdpath and not target.startswith(("/", "./")))
         or _is_outside_repo(target, cwd)
+        or (made and not (target.startswith("/") and Path(target).resolve() == _PROJECT_DIR.resolve()))
     ):
         return shown
     return (cwd / target).resolve()
@@ -2018,6 +2056,9 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         cdpath = "CDPATH" in command or "CDPATH" in os.environ
         directories = [cwd_path]
         left = None
+        # Set once a command that may make a directory entry has run, so a
+        # later `cd` into a name the disk does not show yet counts as leaving.
+        made = False
         # Taken from the end; an `eval` puts the commands of its string next.
         pending = _simple_commands(tokens)[::-1]
         while pending:
@@ -2076,7 +2117,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             for directory in directories:
                 _check_command(words, directory)
             for directory in list(directories):
-                moved = _directory_change(head, directory, cdpath)
+                moved = _directory_change(head, directory, cdpath, made)
                 if isinstance(moved, Path):
                     if moved not in directories:
                         directories.append(moved)
@@ -2085,6 +2126,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                         left = left or " ".join(head)
                 elif moved is not None:
                     left = left or moved
+            made = made or not _makes_no_directory(head)
             # `eval 'unset GIT_CONFIG_COUNT'; git log -p` runs the string as
             # commands of this shell, so what they change reaches the git
             # command after it as though typed in place (#472).
