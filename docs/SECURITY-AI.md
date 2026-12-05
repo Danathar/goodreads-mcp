@@ -188,7 +188,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   trailing comment as more of the command. A lone apostrophe there opens a
   quote that never closes, and a string that names `git` or `pytest` and cannot
   be split into words is refused, even the harmless
-  `git log -1 # it's the last one`.
+  `git log -1 # it's the last one`. A string that passes that reading is read
+  again with each comment and here-document body taken out, so apostrophes in
+  two of them cannot hide the lines between.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment
@@ -218,7 +220,7 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   directory outside the checkout is refused, and so is `env -C` in front of a
   guarded command, also behind another program such as `prlimit`. After a
   command that may make a link (`ln -s / t && cd t`), any relative `cd` counts
-  as leaving. `systemd-run`, `bwrap`, `nsenter` and `flatpak-spawn` start their
+  as leaving, and a relative `git -C` is refused. `systemd-run`, `bwrap`, `nsenter` and `flatpak-spawn` start their
   command in a directory of their own and are refused like `unshare`.
 - **environment**: an assignment that changes what a guarded command runs, such
   as `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`, is refused, and so is the

@@ -42,6 +42,9 @@ Seven ways that used to come apart, all of them a bypass:
   `pytest --ignore=z` -- clean -- and reached pytest whole. The lexer is given
   no comment character now, so nothing is dropped; a real trailing comment is
   read as arguments and refused, which is the safe direction to be wrong in.
+  That reading alone pairs the apostrophes of two comments and hides the lines
+  between them inside one word, so a string it passes is read again with each
+  comment and here-document body taken out (`_without_comments`, #487).
 * Brace expansion happens after the guard has looked and spells a denied flag
   out of tokens that do not contain it: `git diff --no-inde{x,x} a b` is
   `git diff --no-index --no-index a b` by the time git sees it. Braces are
@@ -368,6 +371,11 @@ _MAX_UNLISTED_INNER = 8
 # refused. Half the hook timeout leaves room for the interpreter to start.
 _BUDGET_SECONDS = 5.0
 _deadline: float | None = None
+
+# Set while a command string handed to a program is decided, when a command
+# before that program may have made a directory entry (see `_directory_change`):
+# `ln -s / t && sh -c 'cd t && git diff -- x .env'`.
+_made_before = False
 
 # Environment assignments in front of the verb. The shell applies them to the
 # process the allow list started, so they are part of the command, not a detail
@@ -1173,6 +1181,12 @@ def _is_outside_repo(word: str, cwd: Path) -> bool:
         return True
 
 
+def _is_project_root(word: str) -> bool:
+    """Whether `word` is the project root spelled as an absolute path, the one
+    directory no link made earlier in the string can stand in for."""
+    return word.startswith("/") and Path(word).resolve() == _PROJECT_DIR.resolve()
+
+
 def _names_an_orderfile(token: str) -> bool:
     """Whether a short-option cluster holds `-O`, read the way git reads it.
 
@@ -1277,7 +1291,9 @@ _GIT_GLOBAL_VALUE_NEXT = frozenset(
 )
 
 
-def _check_git_globals(words: list[str], env: list[str], cwd: Path) -> tuple[int, Path]:
+def _check_git_globals(
+    words: list[str], env: list[str], cwd: Path, made: bool
+) -> tuple[int, Path]:
     """Refuse the git global options that undo `safe.bareRepository` (#462).
 
     Read on every git command, whatever its subcommand: a global option puts
@@ -1292,7 +1308,9 @@ def _check_git_globals(words: list[str], env: list[str], cwd: Path) -> tuple[int
     `-C dir` runs git from `dir`, so its operands are paths there:
     `git -C /tmp diff -- x .env` printed `/tmp/.env` (#470). A directory
     outside the checkout is refused, and one inside it is where the
-    subcommand's operands are resolved. Returns the index of the subcommand
+    subcommand's operands are resolved. After a command that may have made a
+    link (`made`, see `_directory_change`), only the project root, spelled as
+    an absolute path, is taken (#487). Returns the index of the subcommand
     (`len(words)` when there is none) and the directory git runs in.
     """
     here = cwd
@@ -1315,6 +1333,14 @@ def _check_git_globals(words: list[str], env: list[str], cwd: Path) -> tuple[int
         option, eq, value = word.partition("=")
         if word == "-C":
             directory = next(iter(words[i + 1 :]), "")
+            if made and not _is_project_root(directory):
+                raise Denied(
+                    f"`git -C {directory}` after a command that may have made "
+                    "a link: the guard reads the path before the string runs, "
+                    "so `ln -s / t && git -C t diff -- etc/passwd "
+                    "etc/hostname` would run git in /. Run git as a command "
+                    "of its own"
+                )
             if _is_outside_repo(directory, here):
                 raise Denied(
                     f"`git -C {directory}` runs git from a directory outside "
@@ -1395,8 +1421,19 @@ def _command_strings(word: str) -> Iterator[str]:
             yield text
 
 
+def _decide_after(text: str, cwd: Path, made: bool) -> str | None:
+    """`decide` for a command string a program hands to a shell, which starts
+    with whatever the commands before the program may have made (`made`)."""
+    global _made_before
+    outer, _made_before = _made_before, made
+    try:
+        return decide(text, cwd)
+    finally:
+        _made_before = outer
+
+
 def _check_unlisted_program(
-    words: list[str], env: list[str], redirections: list[str], cwd: Path
+    words: list[str], env: list[str], redirections: list[str], cwd: Path, made: bool
 ) -> None:
     """Refuse a program that would run a command refused on its own (#397).
 
@@ -1423,12 +1460,12 @@ def _check_unlisted_program(
         _spend()
         inner = ""
         try:
-            # A wrapper behind the program (`prlimit --nofile=64 env -C /tmp
+            # A wrapper of either kind behind the program (`prlimit
+            # --nofile=64 env -C /tmp git diff ...`, `sudo nsenter --wd=/tmp
             # git diff ...`) is checked from the wrapper on, or its options
-            # (`env -C`, `env VAR=...`) would be skipped on the way to the git
-            # word behind them.
+            # would be skipped on the way to the git word behind them.
             if _starts_guarded(words[index:]) or (
-                words[index].rpartition("/")[2] in _WRAPPERS
+                words[index].rpartition("/")[2] in _WRAPPERS | _OPAQUE_WRAPPERS
                 and _names_guarded(" ".join(words[index:]))
             ):
                 inner = " ".join(words[index:])
@@ -1441,19 +1478,19 @@ def _check_unlisted_program(
                 start = index
                 while start > 1 and _ASSIGNMENT_RE.match(words[start - 1]):
                     start -= 1
-                _check_command(env + words[start:], cwd, redirections)
+                _check_command(env + words[start:], cwd, redirections, made)
             for text in _command_strings(words[index]):
                 inner = text
                 try:
                     _tokenise(text)
                 except ValueError:
                     continue  # not valid shell: a shell handed it runs nothing
-                reason = decide(text, cwd)
+                reason = _decide_after(text, cwd, made)
                 # The lexer leaves `$"git"` as the word `$git`; a shell runs git.
                 # (`$'git'` is decoded by `decide` itself, #406.)
                 dollar = _DOLLAR_QUOTE_RE.sub("", text)
                 if reason is None and dollar != text:
-                    reason = decide(dollar, cwd)
+                    reason = _decide_after(dollar, cwd, made)
                 unsafe_env = [a for a in env if _ASSIGNMENT_RE.match(a).group(1) not in SAFE_ENV]
                 if reason is None and (redirections or unsafe_env):
                     reason = (
@@ -1476,7 +1513,9 @@ def _check_unlisted_program(
             ) from None
 
 
-def _check_command(words: list[str], cwd: Path, inherited: list[str] | None = None) -> None:
+def _check_command(
+    words: list[str], cwd: Path, inherited: list[str] | None = None, made: bool = False
+) -> None:
     # Redirections first: bash lets one stand in front of the command name, so
     # taking them out is what makes the word after them the verb rather than
     # the `>` being read as the verb and the command falling through unchecked.
@@ -1579,12 +1618,12 @@ def _check_command(words: list[str], cwd: Path, inherited: list[str] | None = No
         # `-C dir` used to be read as the verb, so `git -C tests diff ...` was
         # never checked at all; bypass and auto modes prompt for nothing, so
         # the allow list matching only `git <verb>` is not the boundary (#470).
-        start, cwd = _check_git_globals(words, env, cwd)
+        start, cwd = _check_git_globals(words, env, cwd, made)
         if start >= len(words) or words[start] not in _GIT_VERBS:
             return
         verb, *args = words[start:]
     else:
-        _check_unlisted_program(words, env, redirections, cwd)
+        _check_unlisted_program(words, env, redirections, cwd, made)
         return
 
     if verb != "pytest":
@@ -1753,8 +1792,11 @@ def _makes_no_directory(words: list[str]) -> bool:
     a later `cd` of the same string could follow: a directory change, an
     `eval` (its own commands are read next), a bare assignment or `unset`
     (judged on their own by `_changes_the_environment`), or a plain git
-    status, diff or log, whose `--output` is refused on its own (#487).
+    status, diff or log, `-C dir` in front or not, whose `--output` is refused
+    on its own (#487).
     """
+    if words[:2] == ["git", "-C"]:
+        words = ["git", *words[3:]]
     return (
         not words
         or words[0] in _DIRECTORY_CHANGERS
@@ -1800,10 +1842,7 @@ def _directory_change(
         or any(ch in target for ch in (*_OPAQUE, *_GLOB))
         or (cdpath and not target.startswith(("/", "./")))
         or _is_outside_repo(target, cwd)
-        or (
-            made
-            and not (target.startswith("/") and Path(target).resolve() == _PROJECT_DIR.resolve())
-        )
+        or (made and not _is_project_root(target))
     ):
         return shown
     return (cwd / target).resolve()
@@ -1997,6 +2036,137 @@ def _decide_joined(command: str, cwd: str | os.PathLike[str] | None) -> str | No
     )
 
 
+def _here_delimiter(command: str, start: int) -> tuple[str, bool, int]:
+    """The here-document delimiter written from `start`, just past a `<<`:
+    the word with its quoting taken out, whether `<<-` strips leading tabs
+    from the lines, and where the word ends."""
+    i = start
+    tabs = command[i : i + 1] == "-"
+    i += tabs
+    while command[i : i + 1] in (" ", "\t"):
+        i += 1
+    word: list[str] = []
+    quote = ""
+    while i < len(command):
+        _spend()
+        ch = command[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+            else:
+                word.append(ch)
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            word.append(command[i + 1 : i + 2])
+            i += 1
+        elif ch in " \t" or ch in _PUNCTUATION:
+            break
+        else:
+            word.append(ch)
+        i += 1
+    return "".join(word), tabs, i
+
+
+def _here_bodies_end(command: str, start: int, pending: list[tuple[str, bool]]) -> int:
+    """Where the here-document bodies that begin at `start` end. One whose
+    delimiter line never comes is not skipped: a `<<` that is a shift
+    (`$((1<<2))`) must not swallow the rest of the string."""
+    for delimiter, tabs in pending:
+        i = start
+        while i < len(command):
+            _spend()
+            end = command.find("\n", i)
+            end = len(command) if end < 0 else end
+            line = command[i:end]
+            i = end + 1
+            if (line.lstrip("\t") if tabs else line) == delimiter:
+                start = i
+                break
+    return start
+
+
+def _without_comments(command: str) -> str:
+    """`command` without what bash never reads as words: each comment, a `#`
+    that starts a word outside quotes, up to its newline, and the body of each
+    here-document. A quote left open in either one pairs with a later quote
+    when the string is lexed as typed, and the lines between become part of
+    one word: `git status # it's`, a `git diff --no-index` line and `# it's`
+    reached the checks as one `git status` (#487)."""
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    quote = ""
+    word_start = True
+    i = 0
+    while i < len(command):
+        _spend()
+        ch = command[i]
+        end = i + 1
+        if quote:
+            if ch == "\\" and quote == '"':
+                end += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == "#" and word_start:
+            newline = command.find("\n", i)
+            i = len(command) if newline < 0 else newline
+            continue
+        elif ch == "\\":
+            end += 1
+            # A backslash-newline is gone before bash reads the word around it.
+            if command[i + 1 : end] != "\n":
+                word_start = False
+        elif command.startswith("$$", i):
+            end = i + 2  # the shell's PID: its `$` opens no `$'...'`
+            word_start = False
+        elif command.startswith("$'", i):
+            end = _ansi_c_end(command, i + 2) + 1
+            word_start = False
+        elif command.startswith("<<<", i):
+            end = i + 3
+            word_start = True
+        elif command.startswith("<<", i):
+            delimiter, tabs, end = _here_delimiter(command, i + 2)
+            if delimiter:
+                pending.append((delimiter, tabs))
+            word_start = False
+        elif ch == "\n" and pending:
+            out.append(ch)
+            i = _here_bodies_end(command, end, pending)
+            pending = []
+            word_start = True
+            continue
+        else:
+            if ch in "'\"":
+                quote = ch
+            word_start = ch in " \t" or ch in _PUNCTUATION
+        out.append(command[i:end])
+        i = end
+    return "".join(out)
+
+
+def _decide_uncommented(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
+    """`_decide_joined`, then the same with comments and here-document bodies
+    taken out (`_without_comments`). The second reading only ever adds a
+    refusal, so a `#` or `<<` it misjudges (`${x# #}`, `((#))`) loosens
+    nothing; a command refused as typed keeps that reason.
+    """
+    reason = _decide_joined(command, cwd)
+    if reason is not None:
+        return reason
+    stripped = _without_comments(command)
+    if stripped == command:
+        return None
+    reason = _decide_joined(stripped, cwd)
+    if reason is None:
+        return None
+    return (
+        "a quote in a comment or here-document body opens nothing in the "
+        "shell, and the command is refused once comments and here-document "
+        f"bodies are taken out: {reason}"
+    )
+
+
 def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | None:
     """Return the reason the command is denied, or None to leave it alone."""
     # A program's command string is decided by a nested call, which shares the
@@ -2006,7 +2176,7 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     if outermost:
         _deadline = time.monotonic() + _BUDGET_SECONDS
     try:
-        return _decide_joined(command, cwd)
+        return _decide_uncommented(command, cwd)
     except _OverBudget as exc:
         if outermost:
             return str(exc)
@@ -2061,9 +2231,11 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         cdpath = "CDPATH" in command or "CDPATH" in os.environ
         directories = [cwd_path]
         left = None
-        # Set once a command that may make a directory entry has run, so a
-        # later `cd` into a name the disk does not show yet counts as leaving.
-        made = False
+        # `made` is set once a command that may make a directory entry has run
+        # (here, or before the program that was handed this string), so a later
+        # `cd` or `git -C` into a name the disk does not show yet counts as
+        # leaving.
+        made = _made_before
         # Taken from the end; an `eval` puts the commands of its string next.
         pending = _simple_commands(tokens)[::-1]
         while pending:
@@ -2120,7 +2292,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 allexport = True
             changed = changed or _changes_the_environment(head)
             for directory in directories:
-                _check_command(words, directory)
+                _check_command(words, directory, made=made)
             for directory in list(directories):
                 moved = _directory_change(head, directory, cdpath, made)
                 if isinstance(moved, Path):

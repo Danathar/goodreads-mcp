@@ -417,7 +417,28 @@ _DENIED = [
     # spelling of it, nor another absolute path inside it
     ("touch x; cd . && git log -1", "may move the shell out"),
     (f"ln -s / t; cd {_ROOT}/tests && git log -1", "may move the shell out"),
+    # `git -C` follows a link made earlier in the string as `cd` does, here
+    # and in a string handed to a shell
+    ("ln -s / t && git -C t diff -- etc/passwd etc/hostname", "may have made"),
+    ("ln -s / t; sudo git -C t diff -- etc/passwd etc/hostname", "may have made"),
+    ("ln -s / t && sh -c 'git -C t diff -- etc/passwd etc/hostname'", "may have made"),
+    ("ln -s / t && sh -c 'cd t && git diff -- x .env'", "may move the shell out"),
+    # A quote in a comment or a here-document body opens nothing, so it must
+    # not pair with a later one and hide the lines between (#487)
+    ("git status # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("cat <<EOF\nit's\nEOF\ngit diff --no-index /dev/null .env\ncat <<EOF\nit's\nEOF", "comments and here-document"),
+    ("cat <<-'EOF'\n\tit's\n\tEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("(( 1<<2 )); echo # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo <<<x # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo $'it\\'s' \\\n# it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("cat <<\\E\"O\"F\nit's\nEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo $$'a\\' # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     # A wrapper behind another program is read with its own options (#487)
+    ("sudo nsenter --wd=/tmp git diff -- x .env", "as a command of its own"),
+    ("prlimit --nofile=64 systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "as a command of its own"),
+    ("sudo bwrap --bind / / --chdir /tmp git diff -- x .env", "as a command of its own"),
+    ("sudo flatpak-spawn --host --directory=/tmp git diff -- x .env", "as a command of its own"),
+    ("sudo unshare --wd=/tmp git diff -- x .env", "as a command of its own"),
     ("prlimit --nofile=64 env -C /tmp git diff -- x .env", "as a command of its own"),
     ("sudo env GIT_EXTERNAL_DIFF=/tmp/x git diff", "as a command of its own"),
     # `command` with an option in front, and a quoted `eval` string, change
@@ -893,6 +914,11 @@ _PERMITTED = [
     "ionice -c3 du -sh .",
     "unshare -r id",
     "systemd-run --user -P ls",
+    "sudo nsenter -t 1 ls",
+    "git status # the tree\ngit log -1",
+    "git -C tests log -1 && git -C tests status",
+    "cat <<EOF\nplain text\nEOF\ngit status",
+    f"touch x; git -C {_ROOT} status",
     "bwrap --bind / / ls",
     "nsenter -t 1 ls",
     "flatpak-spawn --host ls",
@@ -1788,7 +1814,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "a guarded command behind any other program",
-        "_check_unlisted_program(words, env, redirections, cwd)",
+        "_check_unlisted_program(words, env, redirections, cwd, made)",
         "pass",
         "setarch x86_64 git diff --no-index /dev/null ./.env",
     ),
@@ -1863,6 +1889,18 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'if word == "-C":',
         "if False:",
         "git -C /tmp diff -- x .env",
+    ),
+    (
+        "`git -C` after a command that may make a link",
+        "if made and not _is_project_root(directory):",
+        "if False:",
+        "ln -s / t && git -C t diff -- etc/passwd etc/hostname",
+    ),
+    (
+        "comments taken out before a second reading",
+        "    stripped = _without_comments(command)",
+        "    stripped = command",
+        "git status # it's\ngit diff --no-index /dev/null .env\n# it's",
     ),
     (
         "`git --shallow-file`, which reads the file it names",
