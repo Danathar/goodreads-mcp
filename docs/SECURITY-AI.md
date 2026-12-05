@@ -127,8 +127,9 @@ redirection on any of the allowed verbs; and any variable assignment in front
 of one of them whose name is not on a short safe list — including bash's
 `VAR+=value` append form, an `export` earlier in the same string, a bare
 `export NAME` that a later command assigns to, `set -a`, and a wrapper such as
-`env` or `timeout` that the guard cannot see through. It stays silent on
-everything else, so it never widens what the rules grant.
+`env` or `timeout` that the guard cannot see through. The
+class-by-class list further down covers the rest of what it refuses. It stays
+silent on everything else, so it never widens what the rules grant.
 `tests/test_agent_permissions.py` holds the table of denied spellings, the
 table of ordinary invocations that must pass, and the check that the hook is
 registered — a guard that is not registered guards nothing. See
@@ -172,6 +173,97 @@ Any new construct the guard resolves differently from the shell is the same
 bug; see [#71](https://github.com/Danathar/goodreads-mcp/issues/71) and the
 "guard only holds if it reads what the shell runs" section of
 [`.claude/README.md`](../.claude/README.md).
+
+### What the guard refuses, class by class
+
+[`gate-refusal-corpus.json`](../tests/fixtures/gate-refusal-corpus.json) is a
+table of commands this repository shares with others. Each row the guard must
+refuse carries a class, and the list below has one entry for each class the
+allow list here reaches. `tests/test_gate_refusal_docs.py` fails when a class
+has no entry, or an entry loses a word declared for it. It does not prove an
+entry true. In the list, a guarded command is `pytest`, `git status`,
+`git diff` or `git log`.
+
+- **comment**: the guard reads no comment character, so it reads the text of a
+  trailing comment as more of the command. A lone apostrophe there opens a
+  quote that never closes, and a string that names `git` or `pytest` and cannot
+  be split into words is refused, even the harmless
+  `git log -1 # it's the last one`.
+- **compound command**: a compound command line is split at `;`, `&&`, `||`,
+  `|`, `&`, `(`, `)` and newlines, and each part is checked, so
+  `git status && git diff /dev/null ./.env` is refused. The export, assignment
+  and directory rules also read past a leading `if`, `then`, `else`, `elif`,
+  `while`, `until`, `do`, `{`, `!`, `command` or `builtin`.
+- **configuration override**: `.claude/settings.json` sets
+  `safe.bareRepository=explicit`, so git does not load the config of a bare
+  repository it merely finds in the checkout. Before the subcommand of any git
+  command, `-c` or `--config-env` naming a key in the `safe` section, in any
+  letter case, is refused.
+- **configuration reach**: a `NAME=value` that stands alone earlier in the
+  string, with a name off the safe list, gets a later command that names `git`
+  or `pytest` refused (`HOME=planted; git log -p`). So does assigning `HOME`,
+  `PATH`, `XDG_CONFIG_HOME`, `PAGER`, `EDITOR`, `VISUAL`, `BASH_ENV`, `ENV`, or
+  a name starting `GIT_`, `LD_`, `PYTHON`, `PYTEST_` or `LESS`, through `read`,
+  `mapfile`, `readarray`, `printf -v`, `getopts`, `for`, `select`, `let` or an
+  arithmetic assignment such as `(( HOME = 1 ))`.
+- **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
+  `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
+  or `declare +x` gets a later command that names `git` or `pytest` refused.
+  `env -u`, `env -i`, `env --ignore-environment` and `exec -c` in front of a
+  guarded command are refused, as `env` and `exec` are there with any options.
+- **directory change**: paths are checked against the checkout. After a `cd` or
+  `pushd` that may leave it, or any `popd`, a later command that names `git` or
+  `pytest` is refused. A bare `cd`, `cd -`, `~`, a variable or a glob counts as
+  leaving; `cd tests` does not, unless `CDPATH` is set. `git -C` with a
+  directory outside the checkout is refused, and so is `env -C` in front of a
+  guarded command.
+- **environment**: an assignment that changes what a guarded command runs, such
+  as `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`, is refused, and so is the
+  same name exported earlier in the string.
+- **here-document**: a here-document is a redirection, so one on a guarded
+  command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
+  guard does not read the body as a body, so harmless text there can be
+  refused: a line that spells a refused command, or an apostrophe that leaves a
+  quote unclosed in a string that names `git` or `pytest`.
+- **name spelling**: a command name the shell builds does not get past. `$'...'`
+  escapes are decoded. A glob in a path (`/usr/bin/g?t`), or an `extglob`
+  pattern in one (`/usr/bin/g@(i)t`), that can match `git` or `pytest` is
+  checked as that program. Braces or `$"..."` that build the name, and a glob
+  with no `/` that could match it, are refused. A backslash-newline is also
+  taken out and the string checked again.
+- **named repository**: `--git-dir`, `--work-tree` and `--bare` before the
+  subcommand of any git command, and `GIT_DIR=` or `GIT_WORK_TREE=` in front
+  of one, are refused. `safe.bareRepository=explicit` allows a repository that
+  is named, so a planted one would load.
+- **option that reads a file**: `git --shallow-file` is refused before any
+  subcommand. It reads the file it names, and `git --shallow-file .env log -1`
+  printed a line of `.env`.
+- **plain-file read**: `git diff --no-index` prints any file as a plain file,
+  and so does `git diff /dev/null ./.env` with no option. An operand outside
+  the checkout is refused on `git status`, `diff` and `log`, before or after
+  `--`.
+- **redirection**: a shell redirection on a guarded command that reads or
+  writes a file is refused, before or after the name (`git diff HEAD >out`,
+  `git log --stdin <.env`). Duplicating a file descriptor (`2>&1`) is left
+  alone.
+- **shell expansion**: a `$` or a brace in a guarded command is refused, since
+  the guard cannot see what the shell makes of it. A command substitution
+  (`$(...)` or backticks) anywhere in a string that names `git` or `pytest` is
+  refused too, and an operand starting `~` counts as outside the checkout.
+- **unlisted program**: behind a program the guard does not know, such as
+  `setarch`, `sudo`, `strace` or `sh -c`, the guarded command or command string
+  it is handed is checked as if it stood alone. `sudo git diff HEAD` passes
+  because `git diff HEAD` does. The arguments of `echo`, `printf`, `grep`,
+  `egrep` and `fgrep` are not read this way.
+- **wrapper**: a wrapper such as `env`, `command`, `exec`, `time`, `builtin`,
+  `nohup`, `nice`, `timeout`, `stdbuf`, `xargs` or a path to `noglob` is
+  refused in front of a guarded command, whatever its options. A bare `noglob`
+  is stepped over and the command after it checked. `flock`, `watch`,
+  `taskset`, `chrt`, `unshare`, `ionice` and `find` are refused when the words
+  after them name `git` or `pytest`.
+- **write through git**: `--output=<path>` and `--output-file` make `git diff`
+  or `git log` write a file, so both are refused
+  (`git log -p --output=.env -1`).
 
 ## Workflow permissions
 

@@ -95,6 +95,8 @@
   prose: narrative: how to treat untrusted text
 ## Agent permissions
   joined: tests/test_security_ai_doc.py
+### What the guard refuses, class by class
+  joined: tests/test_gate_refusal_docs.py
 ## Workflow permissions
   joined: tests/test_security_ai_doc.py
 ## Agent provenance
