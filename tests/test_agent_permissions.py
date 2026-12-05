@@ -407,6 +407,16 @@ _DENIED = [
     ("ln -s /tmp t; cd t; git diff -- x .env", "may move the shell out"),
     ("ln -s /tmp t; cd ./t; git log -1", "may move the shell out"),
     ("true; cd tests; git log -1", "may move the shell out"),
+    # A checkout may write a link, and `log` as another program's operand does
+    # not make it a git read
+    ("git checkout other; cd tests && git log -1", "may move the shell out"),
+    ("make log; cd tests && git log -1", "may move the shell out"),
+    # A git read does not clear what an earlier command may have made
+    ("ln -s / t; git status; cd t && git diff -- x .env", "may move the shell out"),
+    # and only the project root, as an absolute path, stays: not a relative
+    # spelling of it, nor another absolute path inside it
+    ("touch x; cd . && git log -1", "may move the shell out"),
+    (f"ln -s / t; cd {_ROOT}/tests && git log -1", "may move the shell out"),
     # A wrapper behind another program is read with its own options (#487)
     ("prlimit --nofile=64 env -C /tmp git diff -- x .env", "as a command of its own"),
     ("sudo env GIT_EXTERNAL_DIFF=/tmp/x git diff", "as a command of its own"),
@@ -1095,6 +1105,13 @@ _PERMITTED = [
     "pushd tests && git diff HEAD",
     # A git read makes no directory, so a `cd` after it is read from the disk
     "git status; cd tests; git log -1",
+    # An assignment or `unset` makes no directory either
+    "TZ=UTC; cd tests; git log -1",
+    "unset FOO; cd tests; git log -1",
+    "git log -1; cd tests; git log",
+    # After a command that may make a link, the project root spelled as an
+    # absolute path is still where it was
+    f"touch x; cd {_ROOT} && git log -1",
     "git log -1; cd /tmp",
     "eval 'TZ=UTC'; git log -1",
     "eval 'unset FOO'; git status",

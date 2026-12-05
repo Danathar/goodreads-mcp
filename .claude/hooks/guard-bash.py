@@ -1751,19 +1751,21 @@ def _command_words(words: list[str]) -> list[str]:
 def _makes_no_directory(words: list[str]) -> bool:
     """Whether these words (see `_command_words`) can make no directory entry
     a later `cd` of the same string could follow: a directory change, an
-    `eval` (its own commands are read next), or a plain git status, diff or
-    log, whose `--output` is refused on its own (#487).
+    `eval` (its own commands are read next), a bare assignment or `unset`
+    (judged on their own by `_changes_the_environment`), or a plain git
+    status, diff or log, whose `--output` is refused on its own (#487).
     """
     return (
         not words
         or words[0] in _DIRECTORY_CHANGERS
-        or words[0] == "eval"
-        or (words[0] == "git" and words[1:2] and words[1] in _GIT_VERBS)
+        or words[0] in ("eval", "unset")
+        or _is_bare_assignment(words)
+        or (words[0] == "git" and "".join(words[1:2]) in _GIT_VERBS)
     )
 
 
 def _directory_change(
-    words: list[str], cwd: Path, cdpath: bool, made: bool = False
+    words: list[str], cwd: Path, cdpath: bool, made: bool
 ) -> Path | str | None:
     """Where a `cd` or `pushd` in these words moves the shell (#472).
 
@@ -1798,7 +1800,10 @@ def _directory_change(
         or any(ch in target for ch in (*_OPAQUE, *_GLOB))
         or (cdpath and not target.startswith(("/", "./")))
         or _is_outside_repo(target, cwd)
-        or (made and not (target.startswith("/") and Path(target).resolve() == _PROJECT_DIR.resolve()))
+        or (
+            made
+            and not (target.startswith("/") and Path(target).resolve() == _PROJECT_DIR.resolve())
+        )
     ):
         return shown
     return (cwd / target).resolve()
