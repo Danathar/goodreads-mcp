@@ -31,7 +31,8 @@ ones that change something say so.
 
 **What it is.** [`nightly-compliance.yml`](../.github/workflows/nightly-compliance.yml)
 runs the live suite (`pytest tests/e2e`) against real Goodreads at 07:00 UTC
-every day. When it fails on a scheduled run, a separate `report` job, the only
+every day. When a scheduled run fails or ends cancelled (what a job that hits its
+time limit ends as, and a run stopped by hand), a separate `report` job, the only
 one that may write issues and one that runs no installed code, opens an issue,
 or comments on the open one:
 
@@ -54,7 +55,9 @@ nothing when none is open, which is also what you see on a healthy night.
 
 **Check first: which step failed, then what changed in the repository.** A red
 nightly is usually Goodreads changing something, not a commit. Do not blame a
-commit until the failing step and the diff both point at one.
+commit until the failing step and the diff both point at one. A run that ended
+`cancelled` has no failed step: either it hit its time limit or somebody stopped
+it. Select `cancelled` instead of `failure` below to see where it stopped.
 
 ```bash
 RUN=<run id from the list above>
@@ -131,10 +134,10 @@ gh issue list --repo Danathar/goodreads-mcp --state open --limit 1000 --json num
 
 The same workflow opens `Scheduled run failing: Release MCPB` or
 `Scheduled run failing: Agent audit trail` when a scheduled run of either
-monthly workflow fails, and comments on that issue while it is open. A failed
-monthly release most often means main still carries the last release's
-version: run `Release MCPB` with `prepare`, merge the version-bump pull
-request, then run it again. `Nightly compliance` opens its own drift issue.
+monthly workflow fails or ends cancelled, and comments on that issue while it is
+open. A failed monthly release most often means main still carries the last
+release's version: run `Release MCPB` with `prepare`, merge the version-bump
+pull request, then run it again. `Nightly compliance` opens its own drift issue.
 
 Close it yourself once `main` is green again. Each later red push to `main`
 adds a comment with that run's link.
