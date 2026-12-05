@@ -20,6 +20,7 @@ Two deliberate choices:
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -259,6 +260,42 @@ class Workflow:
 
     def run_step_names(self) -> set[str]:
         return {step.name for step in self.steps if step.run}
+
+
+# --------------------------------------------------------------------------
+# Evaluating an `if:`
+# --------------------------------------------------------------------------
+
+_STATUS_CALL = re.compile(r"\b(?:always|success|failure|cancelled)\(\)")
+_CONTEXT_REF = re.compile(r"\b(?:github|needs)\.[A-Za-z0-9_.*-]+")
+
+
+def condition_is_true(condition: str, context: dict[str, object], statuses: list[str]) -> bool:
+    """Evaluate a job's or step's `if:`, for the operators the alert conditions use.
+
+    `context` supplies every `github.*` and `needs.*` reference, and one it does
+    not name raises. `statuses` is what the status functions read: the results
+    of a job's `needs`, or the state of the job before a step. As on GitHub, a
+    condition that calls no status function only holds after success.
+    """
+    text = condition.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2].strip()
+    if not _STATUS_CALL.search(text):
+        text = f"success() && ({text})"
+    text = _CONTEXT_REF.sub(lambda match: f"context[{match.group(0)!r}]", text)
+    text = text.replace("&&", " and ").replace("||", " or ")
+    names = {
+        "__builtins__": {},
+        "context": context,
+        "contains": lambda haystack, needle: needle in haystack,
+        "fromJSON": json.loads,
+        "always": lambda: True,
+        "success": lambda: all(status == "success" for status in statuses),
+        "failure": lambda: "failure" in statuses,
+        "cancelled": lambda: "cancelled" in statuses,
+    }
+    return bool(eval(text, names))
 
 
 # --------------------------------------------------------------------------

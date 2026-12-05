@@ -477,7 +477,7 @@ _RUN_ENV = {
 }
 
 
-def _drift(tmp_path: Path, *, issues: list[dict], log_text: str | None = "live output\n"):
+def _drift(tmp_path: Path, *, issues: list[dict], log_text: str | None = "live output\n", live: str = "failure"):
     """Run the step with `issues` as the repo's open issues; return (result, gh calls)."""
     stubs = _bin(tmp_path)
     log = tmp_path / "argv"
@@ -488,7 +488,8 @@ def _drift(tmp_path: Path, *, issues: list[dict], log_text: str | None = "live o
     if log_text is not None:
         (tmp_path / "live.log").write_text(log_text, encoding="utf-8")
 
-    result = _run(_body(_ISSUE_STEP), tmp_path, path_dirs=[stubs], env={**_RUN_ENV, "FIXTURE": str(fixture)})
+    env = {**_RUN_ENV, "FIXTURE": str(fixture), "LIVE": live}
+    result = _run(_body(_ISSUE_STEP), tmp_path, path_dirs=[stubs], env=env)
     return result, [record[1:] for record in _argv(log)]
 
 
@@ -664,11 +665,66 @@ def test_the_issue_points_at_a_triage_skill_that_exists(tmp_path: Path):
     assert (_ROOT / ".claude" / "skills" / match.group(1) / "SKILL.md").is_file()
 
 
-def test_the_drift_issue_is_only_opened_by_the_scheduled_run():
-    """A `workflow_dispatch` check is someone watching; it must not file an issue."""
+def _report_condition() -> str:
     block = "\n".join(_workflow_steps.jobs(_WORKFLOW.text)[0]["report"])
     assert "    needs: live\n" in block + "\n"
-    assert "    if: failure() && github.event_name == 'schedule'\n" in block + "\n"
+    conditions = re.findall(r"^    if: (.+)$", block, re.M)
+    assert len(conditions) == 1, "the report job no longer has exactly one if:"
+    return conditions[0]
+
+
+@pytest.mark.parametrize(
+    "event, live, reports",
+    [
+        ("schedule", "failure", True),
+        # What GitHub calls a job stopped by its `timeout-minutes`.
+        ("schedule", "cancelled", True),
+        ("schedule", "success", False),
+        ("schedule", "skipped", False),
+        # A `workflow_dispatch` check is someone watching; it must not file an issue.
+        ("workflow_dispatch", "failure", False),
+        ("workflow_dispatch", "cancelled", False),
+        # A run superseded by a newer push or pull request commit.
+        ("push", "cancelled", False),
+        ("pull_request", "cancelled", False),
+    ],
+)
+def test_the_drift_issue_is_opened_for_a_scheduled_run_that_failed_or_was_cancelled(
+    event: str, live: str, reports: bool
+):
+    context = {"github.event_name": event, "needs.*.result": [live]}
+
+    assert _workflow_steps.condition_is_true(_report_condition(), context, [live]) is reports
+
+
+@pytest.mark.parametrize(
+    "event, status, kept",
+    [
+        ("schedule", "failure", True),
+        ("schedule", "cancelled", True),
+        ("schedule", "success", False),
+        ("workflow_dispatch", "cancelled", False),
+    ],
+)
+def test_the_live_log_is_kept_for_every_run_the_report_job_reads(event: str, status: str, kept: bool):
+    condition = _WORKFLOW.step("Keep the log for the report job").if_
+
+    assert _workflow_steps.condition_is_true(condition, {"github.event_name": event}, [status]) is kept
+
+
+@needs_jq
+def test_a_cancelled_live_job_is_reported_as_cancelled(tmp_path: Path):
+    result, calls = _drift(tmp_path, issues=_OURS, live="cancelled")
+
+    assert result.returncode == 0, result.stderr
+    assert calls[-1][:3] == ["issue", "comment", "42"]
+    body = _flag(calls[-1], "--body")
+    assert "The nightly live suite was cancelled (it ran past its time limit, or somebody stopped it) on 2026-01-02." in body
+    assert "Run: https://github.com/Danathar/goodreads-mcp/actions/runs/12345" in body
+
+
+def test_the_report_step_is_told_how_the_live_job_ended():
+    assert _step(_ISSUE_STEP).env["LIVE"] == "${{ needs.live.result }}"
 
 
 def test_the_title_the_step_looks_up_is_the_title_it_opens():

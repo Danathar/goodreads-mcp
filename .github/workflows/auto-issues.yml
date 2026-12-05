@@ -49,9 +49,11 @@ jobs:
     # main is a red main.
     # A scheduled run is the other case: nobody watches it. Each step below
     # picks one of the two.
-    # A run that hit its time limit or never started is as red as a failure;
-    # cancelled stays out, since it usually means a newer run replaced it.
-    if: contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
+    # A run that timed out or never started is as red as a failure. A job that
+    # hits its own `timeout-minutes` ends `cancelled`, so a scheduled run ending
+    # that way is reported too. On a push, cancelled stays out, since it usually
+    # means a newer run replaced it.
+    if: (contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion) && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')) || (github.event.workflow_run.conclusion == 'cancelled' && github.event.workflow_run.event == 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -90,6 +92,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
@@ -105,8 +108,13 @@ jobs:
               next='Open the run and read the failed step.'
               ;;
           esac
-          body=$(printf 'The scheduled `%s` run failed on %s.\n\nCommit: %s\nRun: %s\n\n%s\n\nThis issue is not closed automatically; close it once a run succeeds.\n' \
-            "$WORKFLOW_NAME" "$(date -u +%Y-%m-%d)" "$HEAD_SHA" "$RUN_URL" "$next")
+          verdict=failed
+          if [ "$CONCLUSION" = "cancelled" ]; then
+            verdict='was cancelled'
+            next='A job that runs past its time limit ends `cancelled`, and so does a run somebody stopped by hand. Open the run to see which job stopped.'
+          fi
+          body=$(printf 'The scheduled `%s` run %s on %s.\n\nCommit: %s\nRun: %s\n\n%s\n\nThis issue is not closed automatically; close it once a run succeeds.\n' \
+            "$WORKFLOW_NAME" "$verdict" "$(date -u +%Y-%m-%d)" "$HEAD_SHA" "$RUN_URL" "$next")
           # The same lookup as the job above: list, exact title, Actions bot.
           existing=$(gh issue list --state open --limit 1000 --json number,title,author \
             --jq '[.[] | select(.title == env.TITLE and (.author.login == "app/github-actions" or .author.login == "github-actions[bot]" or .author.login == "github-actions"))][0].number // empty')
