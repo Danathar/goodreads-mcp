@@ -1384,6 +1384,133 @@ def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
     assert calls == ["git status --short"]
 
 
+# Two apostrophes, in two comments or two here-document bodies, close each
+# other, and the line between them was never checked. bash reads them as
+# comment text or body and runs that line.
+_HIDDEN_BETWEEN_APOSTROPHES = [
+    ("git status # it's\ngit diff --no-index /dev/null .env\n# it's", "--no-index"),
+    ("git log -1 # it's\ngit diff --no-index /dev/null /etc/shadow\n# don't", "--no-index"),
+    ("git log -1 # it's\ngit log --output=/tmp/pwn -1\n# that's it", "--output"),
+    ("git log -1 # it's\ngit diff .env /etc/hostname # it's", "outside"),
+    (
+        "git status\ncat <<EOF\nit's\nEOF\ngit diff --no-index /dev/null .env\n"
+        "cat <<EOF\nit's\nEOF",
+        "--no-index",
+    ),
+    (
+        "git status\ncat <<-'EOF'\n\tit's\n\tEOF\ngit log --output=/tmp/pwn -1\n"
+        "cat <<-'EOF'\n\tit's\n\tEOF",
+        "--output",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("command", "fragment"),
+    _HIDDEN_BETWEEN_APOSTROPHES,
+    ids=[c for c, _ in _HIDDEN_BETWEEN_APOSTROPHES],
+)
+def test_a_command_between_two_apostrophes_is_refused(guard, command, fragment):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None, f"{command!r} was let through"
+    assert reason.startswith("bash does not read a comment"), reason
+    assert fragment in reason, reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git status # it's\ngit log -1\n# it's",
+        "cat <<EOF\nit's\nEOF\ngit log --oneline -1\ncat <<EOF\nit's\nEOF",
+        "git log --grep=#60 --oneline -5",
+    ],
+)
+def test_a_harmless_command_between_two_apostrophes_is_left_alone(guard, command):
+    assert guard.decide(command, _ROOT) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "uncommented"),
+    [
+        ("git status # it's\nx\n# it's", "git status \nx\n"),
+        ("#c\nx", "\nx"),
+        ("x;#c\ny", "x;\ny"),
+        ("x|#c", "x|"),
+        # A `#` inside a word, quoted or escaped is not a comment.
+        ("a#b # c", "a#b "),
+        ("x \\#c", "x \\#c"),
+        ("x \\;#c", "x \\;#c"),
+        ("\\' #c", "\\' "),
+        ("\\x'#a' #c", "\\x'#a' "),
+        # A comment ends at its newline, and a `#` after that newline starts one.
+        ("#a\n#b\nx", "\n\nx"),
+        ("x\n#c", "x\n"),
+        ("x\nb#c", "x\nb#c"),
+        ("'#a' \"#b\"", "'#a' \"#b\""),
+        # A backslash escapes the next character in double quotes and `$'...'`,
+        # and not in single quotes.
+        ("'a\\' #c", "'a\\' "),
+        ('"a\\"#" #c', '"a\\"#" '),
+        ('"\\"" #c', '"\\"" '),
+        ("$'a\\'#' #c", "$'a\\'#' "),
+        ("$'' #c", "$'' "),
+        ("x \\", "x \\"),
+        # A body runs from the line after `<<WORD` to the line holding WORD.
+        ("cat <<EOF\nit's\nEOF\nx", "cat <<EOF\nx"),
+        ("cat <<  E\nE\nx", "cat <<  E\nx"),
+        ("cat << E\nE\nx", "cat << E\nx"),
+        ("cat << ", "cat << "),
+        # An empty delimiter ends the body at the first empty line.
+        ("cat <<''\nb\n\nx", "cat <<''\nx"),
+        # A `#` on the line after a body starts a comment.
+        ("cat <<E\nE\n#c\nx", "cat <<E\n\nx"),
+        ("cat <<'E'\nb\nE\nx", "cat <<'E'\nx"),
+        ("cat <<E\\F\nEF\nx", "cat <<E\\F\nx"),
+        ('cat <<"E"\nE\nx', 'cat <<"E"\nx'),
+        # `<<-` strips leading tabs from the delimiter line; `<<` does not.
+        ("cat <<-E\n\tb\n\tE\nx", "cat <<-E\nx"),
+        ("cat <<E\n\tE\nx", "cat <<E\n"),
+        # Two bodies on one line are read in the order they were written.
+        ("cat <<E <<F\na\nE\nb\nF\nx", "cat <<E <<F\nx"),
+        ("cat <<E <<F\na\nF\nb\nE\nx", "cat <<E <<F\n"),
+        # A newline in quotes does not start a body.
+        ("cat <<E 'a\nb'\nE\nx", "cat <<E 'a\nb'\nx"),
+        # A here-string has no body, and the comment after it is a comment.
+        ("cat <<< 'it' # c\nx", "cat <<< 'it' \nx"),
+        ("cat <<<#c\nx", "cat <<<\nx"),
+        ("cat <<<<E\nb\nE\nx", "cat <<<<E\nb\nE\nx"),
+        ("cat <<E", "cat <<E"),
+        ("cat <<E;x\nE\ny", "cat <<E;x\ny"),
+        ("cat <<'E\nE", "cat <<'E\nE"),
+    ],
+)
+def test_comments_and_bodies_are_taken_out_as_bash_does(guard, command, uncommented):
+    assert guard._uncommented(command) == uncommented
+
+
+def test_a_body_with_no_delimiter_line_runs_to_the_end(guard):
+    assert guard._after_bodies("a\n", 2, [("E", False)]) == 2
+    assert guard._after_bodies("a\nb\nE\nc", 2, [("E", False)]) == 6
+
+
+def test_a_command_refused_with_its_comments_keeps_its_own_reason(guard):
+    command = "git diff --no-index /dev/null .env # it's\n# it's"
+    reason = guard.decide(command, _ROOT)
+    assert reason == guard._decide_joined(command, _ROOT)
+
+
+def test_a_command_with_no_comment_is_read_once(guard, monkeypatch):
+    # The second reading costs a whole decision out of the shared budget.
+    calls = []
+    real = guard._decide_joined
+    monkeypatch.setattr(guard, "_decide_joined", lambda c, d: calls.append(c) or real(c, d))
+    assert guard.decide("git status --short", _ROOT) is None
+    assert calls == ["git status --short"]
+    calls.clear()
+    assert guard.decide("git status # it's\ngit log -1\n# it's", _ROOT) is None
+    assert calls == ["git status # it's\ngit log -1\n# it's", "git status \ngit log -1\n"]
+
+
 def test_operator_characters_join_only_when_adjacent(guard):
     assert guard._raw_tokens("a ( ( b") == ["a", "(", "(", "b"]
     assert guard._raw_tokens("a |&> b") == ["a", "|&>", "b"]

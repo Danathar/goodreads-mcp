@@ -188,7 +188,11 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   trailing comment as more of the command. A lone apostrophe there opens a
   quote that never closes, and a string that names `git` or `pytest` and cannot
   be split into words is refused, even the harmless
-  `git log -1 # it's the last one`.
+  `git log -1 # it's the last one`. Two apostrophes in two comments close each
+  other, and the lines between them would read as one quoted word, so the
+  command is read again with its comments taken out as bash takes them out, and
+  refused if that reading refuses: `git status # it's`, then
+  `git diff --no-index /dev/null .env`, then `# it's` on three lines.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment
@@ -224,7 +228,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
   guard does not read the body as a body, so harmless text there can be
   refused: a line that spells a refused command, or an apostrophe that leaves a
-  quote unclosed in a string that names `git` or `pytest`.
+  quote unclosed in a string that names `git` or `pytest`. Apostrophes in two
+  bodies pair up like those in two comments, so the second reading without
+  comments also takes each body out, up to the line that holds its delimiter.
 - **name spelling**: a command name the shell builds does not get past. `$'...'`
   escapes are decoded. A glob in a path (`/usr/bin/g?t`), or an `extglob`
   pattern in one (`/usr/bin/g@(i)t`), that can match `git` or `pytest` is

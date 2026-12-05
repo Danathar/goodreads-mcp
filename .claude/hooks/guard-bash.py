@@ -42,6 +42,11 @@ Seven ways that used to come apart, all of them a bypass:
   `pytest --ignore=z` -- clean -- and reached pytest whole. The lexer is given
   no comment character now, so nothing is dropped; a real trailing comment is
   read as arguments and refused, which is the safe direction to be wrong in.
+  Reading comments as text has a cost of its own: an apostrophe in one comment
+  pairs with one in a later comment or here-document body, and the lines
+  between them become one quoted word. So the command is read a second time
+  with comments and bodies taken out as bash takes them out
+  (`_decide_uncommented`), and refused if that reading refuses.
 * Brace expansion happens after the guard has looked and spells a denied flag
   out of tokens that do not contain it: `git diff --no-inde{x,x} a b` is
   `git diff --no-index --no-index a b` by the time git sees it. Braces are
@@ -1954,6 +1959,136 @@ def _decide_joined(command: str, cwd: str | os.PathLike[str] | None) -> str | No
     )
 
 
+# The characters after which a `#` starts a word, and so a comment, to bash.
+_WORD_BREAKS = " \t\n;&|()<>"
+
+
+def _heredoc_word(command: str, i: int) -> tuple[str, int]:
+    """The delimiter of the here-document whose word starts at `i`, and the
+    index past that word.
+
+    bash takes the quotes and backslashes out of the word before it looks for
+    the line that ends the body, so `<<'EOF'` and `<<E\\OF` both end at `EOF`.
+    """
+    word = ""
+    while i < len(command) and command[i] not in _WORD_BREAKS:
+        if command[i] in "'\"":
+            close = command.find(command[i], i + 1)
+            close = len(command) if close == -1 else close
+            word += command[i + 1 : close]
+            i = close + 1
+        elif command[i] == "\\":
+            word += command[i + 1 : i + 2]
+            i += 2
+        else:
+            word += command[i]
+            i += 1
+    return word, i
+
+
+def _after_bodies(command: str, start: int, bodies: list[tuple[str, bool]]) -> int:
+    """The index past the here-document bodies that start at `start`.
+
+    The bodies are read in the order their `<<` was written, each up to and
+    including the line that holds its delimiter (after its leading tabs, for
+    `<<-`). A body with no such line runs to the end, as in bash.
+    """
+    for delimiter, strip_tabs in bodies:
+        while start < len(command):
+            end = command.find("\n", start)
+            end = len(command) if end == -1 else end
+            line = command[start:end]
+            start = end + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    return start
+
+
+def _uncommented(command: str) -> str:
+    """The command with its comments and here-document bodies taken out.
+
+    The tokeniser reads no comment character (see the module docstring), so
+    an apostrophe in one comment and an apostrophe in a later one were read
+    as the two ends of one quoted word, and the lines between them were never
+    checked: bash ran `git diff --no-index /dev/null .env` between
+    `git status # it's` and `# it's`. Here-document bodies, which bash does
+    not read as shell either, paired the same way. A `#` starts a comment
+    where it starts a word outside quotes, and runs to the end of its line; a
+    body starts on the line after its `<<WORD`. `<<<` is a here-string, and
+    has no body.
+    """
+    out: list[str] = []
+    quote = ""
+    bodies: list[tuple[str, bool]] = []
+    # Whether the character before this one ends a word, so that a `#` here
+    # starts one. An escaped or quoted break (`\;`) does not count.
+    word_start = True
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        step = 1
+        if quote:
+            if ch == "\\" and quote != "'":
+                step = 2
+            elif ch == quote[-1]:
+                quote = ""
+        elif ch == "\\":
+            step = 2
+        elif command.startswith("$'", i):
+            quote, step = "$'", 2
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and word_start:
+            end = command.find("\n", i)
+            i = len(command) if end == -1 else end
+            continue
+        elif ch == "\n":
+            out.append(ch)
+            i = _after_bodies(command, i + 1, bodies)
+            bodies = []
+            word_start = True
+            continue
+        elif command.startswith("<<<", i):
+            step = 3
+        elif command.startswith("<<", i):
+            strip_tabs = command.startswith("<<-", i)
+            start = i + 2 + strip_tabs
+            while start < len(command) and command[start] in " \t":
+                start += 1
+            delimiter, end = _heredoc_word(command, start)
+            bodies.append((delimiter, strip_tabs))
+            step = end - i
+        out.append(command[i : i + step])
+        word_start = ch in _WORD_BREAKS
+        i += step
+    return "".join(out)
+
+
+def _decide_uncommented(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
+    """`_decide_joined`, then the same with comments and here-document bodies
+    taken out (`_uncommented`).
+
+    The second reading only ever adds a refusal; a command refused as typed
+    keeps that reason. That is what makes a mistake in `_uncommented` safe: a
+    `#` it wrongly reads as a comment (`${x# #}`, `((#))`) can hide text only
+    from the second reading, never from the first.
+    """
+    reason = _decide_joined(command, cwd)
+    if reason is not None:
+        return reason
+    uncommented = _uncommented(command)
+    if uncommented == command:
+        return None
+    reason = _decide_joined(uncommented, cwd)
+    if reason is None:
+        return None
+    return (
+        "bash does not read a comment or a here-document body as part of the "
+        "command, so a quote in one does not pair with a quote in another, and "
+        f"the command is refused once they are taken out: {reason}"
+    )
+
+
 def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | None:
     """Return the reason the command is denied, or None to leave it alone."""
     # A program's command string is decided by a nested call, which shares the
@@ -1963,7 +2098,7 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     if outermost:
         _deadline = time.monotonic() + _BUDGET_SECONDS
     try:
-        return _decide_joined(command, cwd)
+        return _decide_uncommented(command, cwd)
     except _OverBudget as exc:
         if outermost:
             return str(exc)
