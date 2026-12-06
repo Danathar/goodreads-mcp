@@ -100,6 +100,7 @@ _TABLE_SURFACES = {
     "page JSON / GraphQL": "Embedded page JSON",
     "shelf RSS": "Shelf RSS",
     "scraped HTML": "Scraped HTML",
+    "series page (`/series/{id}`)": "Scraped HTML",
 }
 
 _NUMBER_WORDS = {"three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
@@ -406,7 +407,7 @@ def test_a_bare_pytest_run_collects_the_offline_suite():
 def test_the_symptom_table_has_a_row_per_way_a_surface_can_break():
     rows = _table(_sections()["Read the failure by surface"])
     assert rows[0] == ["symptom", "surface", "what happened"]
-    assert len(rows) == 13, "header plus twelve symptoms"
+    assert len(rows) == 14, "header plus thirteen symptoms"
     assert all(len(row) == 3 for row in rows)
 
 
