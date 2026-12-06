@@ -1434,6 +1434,81 @@ def _decide_after(text: str, cwd: Path, made: bool) -> str | None:
         _made_before = outer
 
 
+def _tokenises(text: str) -> bool:
+    try:
+        _tokenise(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _readable(text: str) -> list[str]:
+    """The texts to decide for a command string a program hands to a shell.
+
+    `text` itself if it splits into words. Otherwise a lone apostrophe in a
+    comment (`sh -c "git diff ... # it's"`) may be all that stops it, and the
+    string must not be skipped for it (#501): the same without its comments
+    and here-document bodies, each body by itself with its comments taken out,
+    and after the lines up to its `<<` (the way `_decide_uncommented` reads
+    them). Failing that, bash still runs the lines before the first one it
+    cannot parse, so each line (without its comment) that splits on its own and
+    the most leading lines that split together are read. Every reading only ever adds
+    a refusal."""
+    if _tokenises(text):
+        return [text]
+    texts: list[str] = []
+    # A lone backslash at the very end is a word of its own to bash (`a \`
+    # runs `a` with the argument `\`), so the text is also read without it.
+    if (len(text) - len(text.rstrip("\\"))) % 2:
+        texts.extend(_readable(text[:-1]))
+    bodies: list[str] = []
+    ends: list[int] = []
+    stripped = _without_comments(text, bodies, ends)
+    if _tokenises(stripped):
+        texts.append(stripped)
+        scripts = [(body, stripped[:end]) for body, end in zip(bodies, ends)]
+        for body, before in scripts:
+            _spend()
+            inner: list[str] = []
+            inner_ends: list[int] = []
+            script = _without_comments(body, inner, inner_ends)
+            scripts.extend(
+                (t, f"{before}\n{script[:end]}") for t, end in zip(inner, inner_ends)
+            )
+            texts.append(script)
+            if _tokenises(_decode_ansi_c(script)):
+                texts.append(f"{before}\n{script}")
+        return texts
+    # Each line is read without its own comment: an apostrophe in one line's
+    # comment must not stop that line, or the lines after it, from being read.
+    raw_lines = text.split("\n")
+    lines = [_without_comments(line) for line in raw_lines]
+    longest = ""
+    typed = ""  # the longest leading lines as typed
+    uncommented = ""  # the longest leading lines with comments taken out
+    for count, line in enumerate(lines):
+        _spend()
+        if _tokenises(line):
+            texts.append(line)
+        joined = "\n".join(lines[: count + 1])
+        if _tokenises(joined):
+            longest = joined
+        # A quote opened on an earlier line carries its state over a later line
+        # that starts with `#`: that line is quoted text, not a comment. So the
+        # leading lines are also read as typed, and with comments taken out of
+        # them as a whole.
+        prefix = "\n".join(raw_lines[: count + 1])
+        if _tokenises(prefix):
+            typed = prefix
+        prefix_uncommented = _without_comments(prefix)
+        if _tokenises(prefix_uncommented):
+            uncommented = prefix_uncommented
+    if longest:
+        texts.append(longest)
+    texts.extend(w for w in (typed, uncommented) if w)
+    return texts
+
+
 def _check_unlisted_program(
     words: list[str], env: list[str], redirections: list[str], cwd: Path, made: bool
 ) -> None:
@@ -1481,27 +1556,26 @@ def _check_unlisted_program(
                 while start > 1 and _ASSIGNMENT_RE.match(words[start - 1]):
                     start -= 1
                 _check_command(env + words[start:], cwd, redirections, made=made)
-            for text in _command_strings(words[index]):
-                inner = text
-                try:
-                    _tokenise(text)
-                except ValueError:
-                    continue  # not valid shell: a shell handed it runs nothing
-                reason = _decide_after(text, cwd, made)
-                # The lexer leaves `$"git"` as the word `$git`; a shell runs git.
-                # (`$'git'` is decoded by `decide` itself, #406.)
-                dollar = _DOLLAR_QUOTE_RE.sub("", text)
-                if reason is None and dollar != text:
-                    reason = _decide_after(dollar, cwd, made)
-                unsafe_env = [a for a in env if _ASSIGNMENT_RE.match(a).group(1) not in SAFE_ENV]
-                if reason is None and (redirections or unsafe_env):
-                    reason = (
-                        "an assignment or redirection in front of the program "
-                        "reaches the guarded command it runs, as it would in "
-                        "front of the command itself"
-                    )
-                if reason is not None:
-                    raise Denied(reason)
+            for whole in _command_strings(words[index]):
+                inner = whole
+                for text in _readable(whole):
+                    reason = _decide_after(text, cwd, made)
+                    # The lexer leaves `$"git"` as the word `$git`; a shell runs git.
+                    # (`$'git'` is decoded by `decide` itself, #406.)
+                    dollar = _DOLLAR_QUOTE_RE.sub("", text)
+                    if reason is None and dollar != text:
+                        reason = _decide_after(dollar, cwd, made)
+                    unsafe_env = [
+                        a for a in env if _ASSIGNMENT_RE.match(a).group(1) not in SAFE_ENV
+                    ]
+                    if reason is None and (redirections or unsafe_env):
+                        reason = (
+                            "an assignment or redirection in front of the program "
+                            "reaches the guarded command it runs, as it would in "
+                            "front of the command itself"
+                        )
+                    if reason is not None:
+                        raise Denied(reason)
         except Denied as exc:
             if len(inner) > 200:
                 inner = inner[:200] + "..."
