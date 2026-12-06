@@ -43,6 +43,9 @@ uv.lock
 # .coverage-thresholds.json writes one at the repository root.
 .coverage
 .coverage.*
+# The JSON report scripts/check_branch_coverage.py reads; same machine-local
+# paths as `.coverage`.
+coverage.json
 # Dropped by mcpb's own defaults today. Named here so the bundle does not
 # depend on that default staying put.
 .env

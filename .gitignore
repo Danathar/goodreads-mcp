@@ -6,3 +6,4 @@ vendor/
 *.mcpb
 .coverage
 uv.lock
+coverage.json
