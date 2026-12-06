@@ -431,6 +431,8 @@ _DENIED = [
     ("bash <<'EOF'\ngit status # it's\ngit diff --no-index /dev/null .env\ngit status # it's\nEOF", "body as a script"),
     ("sh <<EOF\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
     ("cat <<'EOF' | bash\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
+    # a body refused on its own reading, where the apostrophes hide it in the rest (#487)
+    ("bash <<EOF\necho it's\ngit diff --no-index /dev/null .env\nEOF\ncat <<EOF\nit's\nEOF", "refused when read by itself"),
     ("bash <<A\nsh <<B\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nB\nA", "body as a script"),
     ("bash <<-A\n\tsh <<B\n\tgit status # it's\n\tgit diff --no-index /dev/null .env\n\t# it's\n\tB\n\tA", "body as a script"),
     # and that shell starts where the lines before its `<<` leave this one
