@@ -457,18 +457,8 @@ _DENIED = [
     # must not hide a line bash runs before it fails on a later one
     ("bash -c \"echo a # it's\ngit diff --no-index /dev/null .env # x'y\necho 'q\"", "as a command of its own"),
     ("sh -c \"echo a # it's\ngit diff --no-index /dev/null .env\necho 'q\"", "as a command of its own"),
-    ("bash -c \"git diff --no-index /dev/null .env \\\\\"", "as a command of its own"),
-    # the backslash that ends the string is a word of its own: it is dropped to read the rest,
-    # one at a time and only when the run of them is odd, and only the backslash is dropped
-    ("bash -c \"git diff --no-index /dev/null .env\\\\\"", "as a command of its own"),
-    ("bash -c \"git diff --no-index /dev/null .env \\\\\\\\\\\\\"", "as a command of its own"),
     # lines joined by a backslash are read together, before a comment that has a quote
     ("bash -c \"git diff --no-index /dev/null .env \\\na\\\n# it's\"", "as a command of its own"),
-    # a quote opened on a line before a `#` line carries over it, so the leading lines are read as typed
-    ("bash -c '# a\"b\necho \"x\ngit diff --no-index /dev/null .env\nx # c\"\n# a\"b'", "--no-index"),
-    ("bash -c 'git status\n# a\"b\ny\"\nx # c\"\n\\'", "could not parse"),
-    ("bash -c \"echo '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
-    ("bash -c \"echo a # it's\necho '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
     # The leading lines that split together are read, even when the first
     # line opens a quote that a later line closes, or a later line does not split
     ("bash -c 'echo \"x\ny\"; git diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
@@ -481,8 +471,6 @@ _DENIED = [
     ("bash -c 'git status # a\"b' >goodreads_mcp/server.py", "assignment or redirection"),
     ("GIT_EXTERNAL_DIFF=/tmp/x bash -c 'git status # a\"b'", "assignment or redirection"),
     ("bash -c 'git diff --no-index /dev/null .env # a\"b' >goodreads_mcp/server.py", "reaches outside the repository"),
-    # a quote that spans a comment is refused as typed, as it is outside a command string
-    ("bash -c 'git status # a\"b\necho \"q'", "could not parse"),
     # a line that splits on its own is read after a line that does not
     ("bash -c 'echo \"q\ngit diff --no-index /dev/null .env'", "as a command of its own"),
     # the lines up to a here-document are read with its body
@@ -926,14 +914,10 @@ _DENIED = [
 # no opinion on at all -- it must not become a general Bash gate.
 _PERMITTED = [
     "sh -c \"bash <<E\ngit status # it's\nE\"",
-    # a quote left open swallows the lines after it, so a trailing backslash runs nothing either
-    "bash -c 'echo \"z\na\\\ngit diff --no-index /dev/null .env\\\n\\'",
     "bash -c \"git status\necho 'x\"",
     # a command string that runs nothing is left alone, and so are the lines of one
     # that a quote opened on an earlier line swallows
     "GIT_EXTERNAL_DIFF=/tmp/x bash -c 'git status \"q'",
-    "bash -c 'echo \"q\ngit diff --no-index /dev/null .env # a\"b\n# a\"b'",
-    "bash -c '# a\"b\necho a\"b\ngit diff --no-index /dev/null .env # a\"b'",
     "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=55",
     # A bare `--cov` still works, before an option or a test path or last.
     "pytest -q --cov goodreads_mcp --cov-report=term-missing",

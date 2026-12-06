@@ -198,14 +198,7 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   each body by itself and after the lines up to its `<<`, and, when it still
   cannot be split, each line (without its comment) on its own together with the
   longest run of leading lines that split, since bash runs the lines before the
-  first one it cannot parse. Two more readings are added the same way: the
-  string without a lone backslash at its very end (bash takes that backslash as
-  a word of its own, so the rest still runs), and the longest run of leading
-  lines read as typed and, separately, with their comments taken out as a
-  whole, because a quote opened on an earlier line makes a later `#` line quoted
-  text, not a comment. A refused line followed by a line with an unclosed
-  quote is therefore refused even when the string has no comment, and so is a
-  refused leading command followed by a line that makes the rest unparseable.
+  first one it cannot parse.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment

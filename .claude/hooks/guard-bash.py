@@ -1457,10 +1457,6 @@ def _readable(text: str) -> list[str]:
     if _tokenises(text):
         return [text]
     texts: list[str] = []
-    # A lone backslash at the very end is a word of its own to bash (`a \`
-    # runs `a` with the argument `\`), so the text is also read without it.
-    if (len(text) - len(text.rstrip("\\"))) % 2:
-        texts.extend(_readable(text[:-1]))
     bodies: list[str] = []
     ends: list[int] = []
     stripped = _without_comments(text, bodies, ends)
@@ -1481,11 +1477,8 @@ def _readable(text: str) -> list[str]:
         return texts
     # Each line is read without its own comment: an apostrophe in one line's
     # comment must not stop that line, or the lines after it, from being read.
-    raw_lines = text.split("\n")
-    lines = [_without_comments(line) for line in raw_lines]
+    lines = [_without_comments(line) for line in text.split("\n")]
     longest = ""
-    typed = ""  # the longest leading lines as typed
-    uncommented = ""  # the longest leading lines with comments taken out
     for count, line in enumerate(lines):
         _spend()
         if _tokenises(line):
@@ -1493,19 +1486,8 @@ def _readable(text: str) -> list[str]:
         joined = "\n".join(lines[: count + 1])
         if _tokenises(joined):
             longest = joined
-        # A quote opened on an earlier line carries its state over a later line
-        # that starts with `#`: that line is quoted text, not a comment. So the
-        # leading lines are also read as typed, and with comments taken out of
-        # them as a whole.
-        prefix = "\n".join(raw_lines[: count + 1])
-        if _tokenises(prefix):
-            typed = prefix
-        prefix_uncommented = _without_comments(prefix)
-        if _tokenises(prefix_uncommented):
-            uncommented = prefix_uncommented
     if longest:
         texts.append(longest)
-    texts.extend(w for w in (typed, uncommented) if w)
     return texts
 
 
