@@ -519,3 +519,46 @@ def test_popular_books_names_a_chart_page_without_apollo_state(blocked):
     pages["/book/popular_by_date/2025"] = _next_data_page({})
     with pytest.raises(ValueError, match="No apolloState"):
         server.popular_books(2025, limit=5)
+
+
+def test_popular_books_reads_a_page_whose_edges_are_null(monkeypatch):
+    """Goodreads can send `edges: null` rather than an empty list."""
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        return {"getTopList": {"edges": None, "pageInfo": {"hasNextPage": False}}}
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.popular_books(2025, limit=5)
+    assert res["books"] == []
+    assert res["returned"] == 0
+    assert res["has_more"] is False
+
+
+def test_get_reviews_carries_no_note_when_graphql_answers(monkeypatch):
+    review = {
+        "spoilerStatus": False,
+        "creator": {"name": "Reader"},
+        "text": "Fine.",
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return {
+                "getBookByLegacyId": {
+                    "legacyId": 1,
+                    "title": "A Book",
+                    "work": {"id": "kca://work/1"},
+                }
+            }
+        return {
+            "getReviews": {
+                "totalCount": 1,
+                "edges": [{"node": review}],
+                "pageInfo": {"nextPageToken": None},
+            }
+        }
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=5)
+    assert res["returned"] == 1
+    assert "note" not in res
