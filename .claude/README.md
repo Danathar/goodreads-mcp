@@ -8,7 +8,6 @@ Agent configuration for this repo.
 | `hooks/guard-bash.py` | the `PreToolUse` guard on the allowed Bash verbs — see below |
 | `skills/` | repo-specific skills (endpoint checks, tool authoring) |
 | `memory/` | correction log — see [memory/README.md](memory/README.md) |
-| `sessions/` | per-branch session notes, `<branch-name>.md`, so open PRs do not conflict on `session-summary.md` |
 
 ## settings.json
 

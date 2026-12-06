@@ -19,10 +19,6 @@ Three layers, don't mix them up:
 | [`.claude/memory/corrections.md`](.claude/memory/corrections.md) | things learned by getting them wrong | append-only |
 | [`.claude/session-summary.md`](.claude/session-summary.md) | current state | overwritten each session |
 
-A branch that is in flight alongside others keeps its own notes in
-`.claude/sessions/<branch-name>.md` instead of the shared summary, so open PRs
-do not conflict on one file.
-
 ## What this is
 
 A read-only MCP server exposing public Goodreads data. Goodreads has had no
