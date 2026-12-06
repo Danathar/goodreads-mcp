@@ -453,6 +453,10 @@ _DENIED = [
     ("bash -c \"bash <<E\ngit diff --no-index /dev/null .env # it's\nE\"", "as a command of its own"),
     # bash runs the lines before the first one it cannot parse
     ("bash -c \"git diff --no-index /dev/null .env\necho 'x\"", "as a command of its own"),
+    # A comment apostrophe on an earlier line, or on the forbidden line itself,
+    # must not hide a line bash runs before it fails on a later one
+    ("bash -c \"echo a # it's\ngit diff --no-index /dev/null .env # x'y\necho 'q\"", "as a command of its own"),
+    ("sh -c \"echo a # it's\ngit diff --no-index /dev/null .env\necho 'q\"", "as a command of its own"),
     # A wrapper behind another program is read with its own options (#487)
     ("sudo nsenter --wd=/tmp git diff -- x .env", "as a command of its own"),
     ("prlimit --nofile=64 systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "as a command of its own"),

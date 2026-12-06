@@ -1451,8 +1451,8 @@ def _readable(text: str) -> list[str]:
     and here-document bodies, each body by itself with its comments taken out,
     and after the lines up to its `<<` (the way `_decide_uncommented` reads
     them). Failing that, bash still runs the lines before the first one it
-    cannot parse, so each line that splits on its own and the longest run of
-    leading lines that split together are read. Every reading only ever adds
+    cannot parse, so each line (without its comment) that splits on its own and
+    the longest run of leading lines that split together are read. Every reading only ever adds
     a refusal."""
     if _tokenises(text):
         return [text]
@@ -1475,7 +1475,9 @@ def _readable(text: str) -> list[str]:
             if _tokenises(_decode_ansi_c(script)):
                 texts.append(f"{before}\n{script}")
         return texts
-    lines = text.split("\n")
+    # Each line is read without its own comment: an apostrophe in one line's
+    # comment must not stop that line, or the lines after it, from being read.
+    lines = [_without_comments(line) for line in text.split("\n")]
     prefix = ""
     for count, line in enumerate(lines):
         _spend()
