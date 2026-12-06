@@ -13,7 +13,10 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
 * `series_books` reads the book page to tell a standalone book, and the
   series page `/series/{id}` for a book in a series (#505). That page is a
   Rails page with no `__NEXT_DATA__`; the works are the JSON props of its
-  `SeriesList` React components (fixture saved from the live page).
+  `SeriesList` React components (fixture saved from the live page);
+* `similar_books` reads `/book/similar/{work_id}` the same way (#505): the
+  JSON props of its `SimilarBooksList` React components, from a fixture saved
+  from the live page.
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
@@ -47,6 +50,12 @@ _SERIES_PAGE = (
     Path(__file__).parent / "fixtures" / "series-73758.html"
 ).read_text(encoding="utf-8")
 _SERIES_URL = f"{BASE}/series/73758-the-hunger-games"
+
+# The Hunger Games "similar books" page (work 2792775), saved from Goodreads
+# on 2026-12-06 (#505).
+_SIMILAR_PAGE = (
+    Path(__file__).parent / "fixtures" / "similar-2792775.html"
+).read_text(encoding="utf-8")
 
 
 def _challenge() -> httpx.Response:
@@ -101,6 +110,7 @@ def _book_page(
     extra_edges: tuple[Any, ...] = (),
     root: bool = True,
     series_url: str | None = _SERIES_URL,
+    work_legacy_id: int | None = 11,
 ) -> str:
     """The `.xml` book page for book 1, embedding `reviews` reviews.
 
@@ -138,7 +148,7 @@ def _book_page(
         "Work:kca://work/1": {
             "__typename": "Work",
             "id": "kca://work/1",
-            "legacyId": 11,
+            "legacyId": work_legacy_id,
             "bestBook": {"__ref": "Book:kca://book/1"},
         },
         "Contributor:kca://author/9": {
@@ -646,11 +656,217 @@ def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "tool", [server.similar_books, server.author_books, server.get_editions, server.book_lists]
+    "tool", [server.author_books, server.get_editions, server.book_lists]
 )
 def test_the_other_discovery_tools_raise_the_block(blocked, tool):
     with pytest.raises(GraphQLBlocked, match="now blocks"):
         tool("1")
+
+
+# ---------------------------------------------------------- similar_books
+
+
+def test_similar_books_falls_back_to_the_similar_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=2792775)
+    pages["/book/similar/2792775"] = _SIMILAR_PAGE
+    res = server.similar_books("1", limit=100)
+    assert res["book_id"] == "1"
+    assert res["title"] == "A Book: Complete"
+    assert res["returned"] == 20
+    assert res["has_more"] is False
+    assert "#499" in res["note"]
+    # The two "Readers also enjoyed" books first, then the rest, in page order.
+    assert res["similar"][0] == {
+        "book_id": "42844155",
+        "title": "Harry Potter and the Philosopher's Stone",
+        "author": "J.K. Rowling",
+        "average_rating": 4.44,
+        "ratings_count": 2321830,
+        "cover": "https://i.gr-assets.com/images/S/compressed.photo.goodreads.com"
+        "/books/1598823299i/42844155._SX120_.jpg",
+        "url": f"{BASE}/book/show/42844155-harry-potter-and-the-philosopher-s-stone",
+    }
+    assert [b["book_id"] for b in res["similar"]][1:3] == ["41865", "13335037"]
+    assert res["similar"][-1]["title"] == "City of Bones"
+    assert all(b["book_id"] and b["title"] and b["url"] for b in res["similar"])
+    # The page's first list is the book it is about; it is not a recommendation.
+    assert "2767052" not in [b["book_id"] for b in res["similar"]]
+    # The book lookup is challenged, the book page gives the work, the
+    # similar-books query is tried (and challenged) on its own, then the page.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+        ("GET", "/book/similar/2792775"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("limit", "has_more"),
+    [
+        pytest.param(5, True, id="stopped-with-books-left"),
+        pytest.param(20, False, id="stopped-on-the-last-book"),
+    ],
+)
+def test_similar_books_fallback_stops_at_the_limit(blocked, limit, has_more):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=2792775)
+    pages["/book/similar/2792775"] = _SIMILAR_PAGE
+    res = server.similar_books("1", limit=limit)
+    assert res["returned"] == limit
+    assert [b["book_id"] for b in res["similar"]][:2] == ["42844155", "41865"]
+    assert res["has_more"] is has_more
+
+
+def test_similar_books_falls_back_when_only_the_similar_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered (with the work's legacy id); the similar-books
+    POST was challenged."""
+    _, pages, sent = blocked
+    pages["/book/similar/2792775"] = _SIMILAR_PAGE
+    lookup = {
+        "getBookByLegacyId": {
+            "legacyId": 1,
+            "title": "A Book",
+            "work": {"id": "kca://work/1", "legacyId": 2792775},
+        }
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return lookup
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.similar_books("1", limit=3)
+    assert res["title"] == "A Book"
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+    assert sent == [("GET", "/book/similar/2792775")]
+
+
+def test_the_book_ids_query_asks_for_the_work_legacy_id():
+    """The similar page is keyed on the work's legacy id; a lookup that
+    answered must carry it too."""
+    assert "work{ id legacyId }" in server._Q_BOOK_IDS
+
+
+def test_similar_books_without_a_work_id_raises_the_block(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=None)
+    with pytest.raises(GraphQLBlocked, match="now blocks"):
+        server.similar_books("1")
+    assert not [s for s in sent if s[1].startswith("/book/similar/")]
+
+
+def test_similar_books_on_a_page_without_a_list_raises(blocked):
+    """No list on the page is not "this book has no similar books"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/book/similar/11"] = "<html><body>Nothing here</body></html>"
+    with pytest.raises(ValueError, match="No similar-books list on the page '/book/similar/11'"):
+        server.similar_books("1")
+
+
+def test_similar_books_fallback_skips_the_source_book_repeats_and_bare_entries(blocked):
+    """An entry of the requested work is the book the page is about; a repeat
+    or an entry with no book id is not another recommendation; a book with no
+    author, rating or link still is one, with nulls."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/book/similar/11"] = _react(
+        "SimilarBooksList",
+        {"similarBooks": [{"book": {"bookId": "1", "workId": "11", "title": "Self"}}]},
+    ) + _react(
+        "SimilarBooksList",
+        {
+            "similarBooks": [
+                None,
+                {"book": {"title": "No id"}},
+                {"book": {"bookId": "7", "workId": "70", "title": "Seven (Arc, #2)",
+                          "avgRating": "4.10", "bookUrl": "/book/show/7"}},
+                {"book": {"bookId": "7", "workId": "70", "title": "Seven again"}},
+                {"book": {"bookId": 8, "bookTitleBare": "Eight"}},
+            ]
+        },
+    )
+    res = server.similar_books("1", limit=10)
+    assert res["similar"] == [
+        {
+            "book_id": "7",
+            "title": "Seven (Arc, #2)",
+            "author": None,
+            "average_rating": 4.1,
+            "ratings_count": None,
+            "cover": None,
+            "url": f"{BASE}/book/show/7",
+        },
+        {
+            "book_id": "8",
+            "title": "Eight",
+            "author": None,
+            "average_rating": None,
+            "ratings_count": None,
+            "cover": None,
+            "url": None,
+        },
+    ]
+    assert res["returned"] == 2
+    assert res["has_more"] is False
+
+
+def test_similar_books_keeps_graphql_when_it_answers(monkeypatch):
+    """No challenge: the GraphQL result is returned as before, with no note
+    and no page read."""
+    node = {
+        "legacyId": 7,
+        "title": "Seven",
+        "webUrl": f"{BASE}/book/show/7",
+        "imageUrl": "https://images.example/7.jpg",
+        "work": {"stats": {"averageRating": 4.2, "ratingsCount": 90}},
+        "primaryContributorEdge": {"node": {"name": "Writer"}},
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return {
+                "getBookByLegacyId": {
+                    "legacyId": 1,
+                    "id": "kca://book/1",
+                    "title": "A Book",
+                    "work": {"id": "kca://work/1", "legacyId": 11},
+                }
+            }
+        return {
+            "getSimilarBooks": {
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+                "edges": [{"node": node}],
+            }
+        }
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the page must not be read when GraphQL answers")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = server.similar_books("1", limit=5)
+    assert "note" not in res
+    assert res["returned"] == 1
+    assert res["has_more"] is False
+    assert res["similar"] == [
+        {
+            "book_id": "7",
+            "title": "Seven",
+            "author": "Writer",
+            "average_rating": 4.2,
+            "ratings_count": 90,
+            "cover": "https://images.example/7.jpg",
+            "url": f"{BASE}/book/show/7",
+        }
+    ]
 
 
 # ---------------------------------------------------------- popular_books
