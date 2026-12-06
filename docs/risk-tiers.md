@@ -15,7 +15,7 @@ the failure is invisible to CI: fixtures keep passing while the live site
 returns something else.
 
 Covers: `goodreads_mcp/client.py` request construction, retry, or WAF detection; any parser
-(`__NEXT_DATA__`/Apollo traversal, RSS, the `list_shelves` HTML regex); GraphQL
+(`__NEXT_DATA__`/Apollo traversal, the series-page React-props parser `parse_react_props`, RSS, the `list_shelves` HTML regex); GraphQL
 queries or the config-discovery regexes.
 
 **Required:**
