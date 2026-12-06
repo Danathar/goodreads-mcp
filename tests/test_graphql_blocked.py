@@ -589,6 +589,42 @@ def test_react_props_reads_only_the_named_component_s_json_objects():
     assert server._react_props(page, "SeriesList") == [{"n": 1}, {"n": 3}]
 
 
+def test_react_props_skips_unreadable_json_after_a_readable_object():
+    """Props that do not parse are skipped, not read again as the props before."""
+    page = (
+        _react("SeriesList", {"n": 1})
+        + '<div data-react-class="ReactComponents.SeriesList" data-react-props="{oops"></div>'
+    )
+    assert server._react_props(page, "SeriesList") == [{"n": 1}]
+
+
+def test_series_books_fallback_skips_a_list_with_no_series(blocked):
+    """A SeriesList whose `series` is null or missing holds no works; the
+    lists after it are still read."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = (
+        _react("SeriesList", {"series": None, "seriesHeaders": None})
+        + _react("SeriesList", {"seriesHeaders": None})
+        + _react("SeriesList", {"series": [{"book": {"bookId": 9}}], "seriesHeaders": None})
+    )
+    res = server.series_books("1", limit=10)
+    assert [b["book_id"] for b in res["books"]] == ["9"]
+
+
+def test_series_books_fallback_reads_the_first_pagination_controls(blocked):
+    """The total comes from the first FullPagePaginationControls."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = (
+        _react("SeriesList", {"series": [{"book": {"bookId": 9}}], "seriesHeaders": None})
+        + _react("FullPagePaginationControls", {"numWorks": 150})
+        + _react("FullPagePaginationControls", {"numWorks": 1})
+    )
+    res = server.series_books("1", limit=10)
+    assert res["has_more"] is True
+
+
 def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
     lookup = {
         "getBookByLegacyId": {
