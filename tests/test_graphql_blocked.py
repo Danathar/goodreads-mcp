@@ -564,3 +564,72 @@ def test_get_reviews_carries_no_note_when_graphql_answers(monkeypatch):
     res = server.get_reviews("1", limit=5)
     assert res["returned"] == 1
     assert "note" not in res
+
+
+_LOOKUP = {
+    "getBookByLegacyId": {
+        "legacyId": 1,
+        "title": "A Book",
+        "work": {"id": "kca://work/1"},
+    }
+}
+
+
+def test_get_reviews_falls_back_when_only_the_reviews_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered; the reviews POST was challenged."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3, next_token="t")
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=50)
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
+def test_get_reviews_keeps_the_reviews_read_when_a_later_page_is_challenged(
+    monkeypatch,
+):
+    edge = {"node": {"spoilerStatus": False, "creator": {"name": "R"}, "text": "x"}}
+    answers = iter(
+        [
+            {
+                "getReviews": {
+                    "totalCount": 99,
+                    "edges": [edge, edge],
+                    "pageInfo": {"nextPageToken": "t"},
+                }
+            }
+        ]
+    )
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        for answer in answers:
+            return answer
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=50)
+    assert res["returned"] == 2
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
+def test_get_reviews_filter_with_a_challenged_reviews_post_raises(monkeypatch):
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    with pytest.raises(GraphQLBlocked):
+        server.get_reviews("1", min_rating=4)

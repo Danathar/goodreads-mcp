@@ -209,7 +209,13 @@ def _fetch_book_apollo(book_id: str) -> dict[str, Any]:
     bid = _match_book_id(book_id).group(0)
     if not bid.endswith(".xml"):
         bid += ".xml"
-    page = gr.get(f"/book/show/{bid}")
+    return _fetch_page_apollo(f"/book/show/{bid}", f"book page {bid!r}")
+
+
+def _fetch_page_apollo(path: str, what: str) -> dict[str, Any]:
+    """Fetch a Goodreads page and return the Apollo state in its
+    __NEXT_DATA__. ``what`` names the page in the error."""
+    page = gr.get(path)
     try:
         apollo = gr.parse_next_data(page.text)["props"]["pageProps"]["apolloState"]
     except (KeyError, TypeError):
@@ -217,8 +223,22 @@ def _fetch_book_apollo(book_id: str) -> dict[str, Any]:
     # A renamed key would otherwise reach the model as a bare KeyError,
     # "Error executing tool get_book: 'apolloState'" (#229).
     if not isinstance(apollo, dict):
-        raise ValueError(f"No apolloState in the __NEXT_DATA__ of book page {bid!r}.")
+        raise ValueError(f"No apolloState in the __NEXT_DATA__ of {what}.")
     return apollo
+
+
+def _root_field(apollo: dict[str, Any], name: str) -> Any:
+    """The first ROOT_QUERY field called ``name``, whatever arguments its key
+    carries (``getReviews({...})``), or None when the state has none."""
+    root = apollo.get("ROOT_QUERY")
+    return next(
+        (
+            value
+            for key, value in (root.items() if isinstance(root, dict) else ())
+            if key.split("(")[0] == name
+        ),
+        None,
+    )
 
 
 # How many `__ref` hops `_resolve_refs` follows from where it starts. The
@@ -260,18 +280,13 @@ def _find_book(apollo: dict[str, Any], book_id: str) -> dict[str, Any]:
     own book, so "the first Book" is not a safe rule (#229). A page without
     that field falls back to the first Book that has a title.
     """
-    root = apollo.get("ROOT_QUERY")
-    refs = [
-        value
-        for key, value in (root.items() if isinstance(root, dict) else ())
-        if key.startswith("getBookByLegacyId(")
-    ]
-    if refs:
-        book = _make_deref(apollo)(refs[0])
+    ref = _root_field(apollo, "getBookByLegacyId")
+    if ref:
+        book = _make_deref(apollo)(ref)
         if not book.get("title"):
             raise ValueError(
                 f"No Book object in Apollo state for '{book_id}': "
-                f"getBookByLegacyId points at {refs[0]!r}."
+                f"getBookByLegacyId points at {ref!r}."
             )
         return book
     book = next(
@@ -939,24 +954,47 @@ def get_reviews(
     }
 
     def fetch_page(token: str | None) -> dict[str, Any]:
+        nonlocal page_reviews
         if page_reviews is not None:
             return page_reviews
         pagination: dict[str, Any] = {"limit": _REVIEW_PAGE_SIZE}
         if token:
             pagination["after"] = token
-        return gr.graphql(
-            _Q_REVIEWS, {"filters": filters, "pagination": pagination}
-        ).get("getReviews") or {}
+        try:
+            return gr.graphql(
+                _Q_REVIEWS, {"filters": filters, "pagination": pagination}
+            ).get("getReviews") or {}
+        except GraphQLBlocked:
+            # The reviews POST can be challenged after the lookup went
+            # through. Only an unfiltered first page has the book page to
+            # fall back on; a later page ends the walk (caught below).
+            if narrowing or token is not None:
+                raise
+            page_reviews = _book_page_review_connection(_fetch_book_apollo(book_id))
+            return page_reviews
 
     reviews: list[dict[str, Any]] = []
     total: int | None = None
     has_more = False
     # getReviews answers hasNextPage with null on every page and marks its
     # last page with an empty cursor, so the cursor alone says more follow.
-    # The book page has one page of reviews and no route to the next.
-    max_pages = _MAX_REVIEW_PAGES if page_reviews is None else 1
-    walk = _walk_connection(fetch_page, max_pages, cursor_only=True)
-    for conn, next_token in walk if want else ():
+    walk = _walk_connection(fetch_page, _MAX_REVIEW_PAGES, cursor_only=True)
+    pages_read = 0
+    cut_short = False
+
+    def pages() -> Iterator[tuple[dict[str, Any], str | None]]:
+        # A later page that Goodreads challenges ends the walk; the reviews
+        # already read stand. A challenged first page has nothing to return.
+        nonlocal cut_short
+        try:
+            yield from walk
+        except GraphQLBlocked:
+            if not pages_read:
+                raise
+            cut_short = True
+
+    for conn, next_token in pages() if want else ():
+        pages_read += 1
         if total is None:
             total = conn.get("totalCount")
         # Null edges and null reviews are skipped: they are not reviews, so
@@ -989,7 +1027,8 @@ def get_reviews(
                 break
         # A remaining cursor means unread reviews, even on an empty page.
         has_more = bool(unread or next_token)
-        if len(reviews) >= want:
+        # The book page has one page of reviews and no route to the next.
+        if len(reviews) >= want or page_reviews is not None:
             break
 
     return {
@@ -999,15 +1038,20 @@ def get_reviews(
         "returned": len(reviews),
         "has_more": has_more,
         "reviews": reviews,
-        **({"note": _REVIEWS_BLOCKED_NOTE} if page_reviews is not None else {}),
+        **(
+            {"note": _REVIEWS_BLOCKED_NOTE}
+            if page_reviews is not None or cut_short
+            else {}
+        ),
     }
 
 
 _REVIEWS_BLOCKED_NOTE = (
-    "Goodreads now blocks the review backend for this server (#499), so these "
-    "come from the first page of reviews on the book page, in Goodreads' "
-    "default order. Star filters, sort, language, search and further pages "
-    "are not available until Goodreads lifts the block."
+    "Goodreads now blocks the review backend for this server (#499), so only "
+    "the first page of reviews is available (from the book page when the "
+    "first page itself is blocked), in Goodreads' default order. Star "
+    "filters, sort, language, search and further pages are not available "
+    "until Goodreads lifts the block."
 )
 
 
@@ -1016,15 +1060,7 @@ def _book_page_review_connection(apollo: dict[str, Any]) -> dict[str, Any]:
     its refs resolved, for get_reviews while Goodreads blocks GraphQL (#499).
     A page with no such field raises ValueError: "no connection" must not
     read as "this book has no reviews"."""
-    root = apollo.get("ROOT_QUERY")
-    conn = next(
-        (
-            value
-            for key, value in (root.items() if isinstance(root, dict) else ())
-            if key.split("(")[0] == "getReviews"
-        ),
-        None,
-    )
+    conn = _root_field(apollo, "getReviews")
     if not conn:
         raise ValueError("No reviews in the Apollo state of the book page.")
     return _resolve_refs(apollo, conn)
@@ -1346,18 +1382,10 @@ def _chart_page_top_list(year: int, month: int | None) -> dict[str, Any]:
     embedded Apollo state, for when Goodreads blocks GraphQL (#499). The page
     is the one popular_books' docstring names; it embeds about 15 entries."""
     path = f"/book/popular_by_date/{year}" + (f"/{month}" if month else "")
-    try:
-        data = gr.parse_next_data(gr.get(path).text)
-        apollo = data["props"]["pageProps"]["apolloState"]
-        root = apollo["ROOT_QUERY"]
-    except (KeyError, TypeError):
-        root = None
-    if not isinstance(root, dict):
+    apollo = _fetch_page_apollo(path, repr(path))
+    if not isinstance(apollo.get("ROOT_QUERY"), dict):
         raise ValueError(f"No apolloState in the __NEXT_DATA__ of {path!r}.")
-    conn = next(
-        (v for k, v in root.items() if k.split("(")[0] == "getTopList"),
-        None,
-    )
+    conn = _root_field(apollo, "getTopList")
     if not conn:
         period = str(year) if month is None else f"{year}-{month:02d}"
         raise ValueError(f"Goodreads has no popular-by-date chart for {period}.")
