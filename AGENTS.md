@@ -86,7 +86,12 @@ In rough order of robustness:
 1. **Search autocomplete** — `/book/auto_complete?format=json&q=...`
 2. **Embedded page JSON** — book pages are Next.js; `__NEXT_DATA__` carries
    the full Apollo state. **On these pages, parse the blob, never the markup.**
-3. **AppSync GraphQL** — the discovery and review tools
+3. **AppSync GraphQL** — the discovery and review tools. Since Dec 2026
+   Goodreads answers its POSTs with the WAF challenge (#499): `graphql()`
+   raises `GraphQLBlocked` and sends nothing more for
+   `client.GRAPHQL_BLOCK_RECHECK` seconds. `get_reviews` (unfiltered),
+   `popular_books` (first chart page) and `series_books` (standalone check)
+   fall back to page `__NEXT_DATA__`; the other GraphQL tools raise it.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
    `/user/show/{uid}` (the review-list page `/review/list/{uid}` went

@@ -69,3 +69,9 @@ line: 2074
 was: elif moved is not None:
 now: elif True:
 why: when moved is None the body sets left to `left or None`, which is left unchanged
+
+file: goodreads_mcp/client.py
+line: 630
+was: if time.monotonic() < self._graphql_blocked_until:
+now: if time.monotonic() <= self._graphql_blocked_until:
+why: the two differ only at the one instant the monotonic clock equals the stored deadline, which no test can hit
