@@ -780,6 +780,8 @@ def test_similar_books_fallback_skips_the_source_book_repeats_and_bare_entries(b
     pages["/book/similar/11"] = _react(
         "SimilarBooksList",
         {"similarBooks": [{"book": {"bookId": "1", "workId": "11", "title": "Self"}}]},
+    ) + _react("SimilarBooksList", {}) + _react(
+        "SimilarBooksList", {"similarBooks": None}
     ) + _react(
         "SimilarBooksList",
         {
