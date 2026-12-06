@@ -401,6 +401,60 @@ _DENIED = [
     ("cd tests && popd && git log -1", "may move the shell out"),
     ("cd tests && cd ../.. && git log -1", "may move the shell out"),
     ("eval 'cd /tmp'; git diff -- x .env", "may move the shell out"),
+    # A link the same string makes is not on disk when the `cd` is read, so
+    # after any command that may make one, a relative `cd` leaves (#487)
+    ("ln -s / t && cd t && git diff -- x .env", "may move the shell out"),
+    ("ln -s /tmp t; cd t; git diff -- x .env", "may move the shell out"),
+    ("ln -s /tmp t; cd ./t; git log -1", "may move the shell out"),
+    ("true; cd tests; git log -1", "may move the shell out"),
+    # A checkout may write a link, and `log` as another program's operand does
+    # not make it a git read
+    ("git checkout other; cd tests && git log -1", "may move the shell out"),
+    ("make log; cd tests && git log -1", "may move the shell out"),
+    # A git read does not clear what an earlier command may have made
+    ("ln -s / t; git status; cd t && git diff -- x .env", "may move the shell out"),
+    # and only the project root, as an absolute path, stays: not a relative
+    # spelling of it, nor another absolute path inside it
+    ("touch x; cd . && git log -1", "may move the shell out"),
+    (f"ln -s / t; cd {_ROOT}/tests && git log -1", "may move the shell out"),
+    # `git -C` follows a link made earlier in the string as `cd` does, here
+    # and in a string handed to a shell
+    ("ln -s / t && git -C t diff -- etc/passwd etc/hostname", "may have made"),
+    ("ln -s / t; sudo git -C t diff -- etc/passwd etc/hostname", "may have made"),
+    ("ln -s / t && sh -c 'git -C t diff -- etc/passwd etc/hostname'", "may have made"),
+    ("ln -s / t && sh -c 'cd t && git diff -- x .env'", "may move the shell out"),
+    # A quote in a comment or a here-document body opens nothing, so it must
+    # not pair with a later one and hide the lines between (#487)
+    ("git status # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("cat <<EOF\nit's\nEOF\ngit diff --no-index /dev/null .env\ncat <<EOF\nit's\nEOF", "comments and here-document"),
+    # nor inside a body that a shell is fed as a script, nested or not (#487)
+    ("bash <<'EOF'\ngit status # it's\ngit diff --no-index /dev/null .env\ngit status # it's\nEOF", "body as a script"),
+    ("sh <<EOF\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
+    ("cat <<'EOF' | bash\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
+    # a body refused on its own reading, where the apostrophes hide it in the rest (#487)
+    ("bash <<EOF\necho it's\ngit diff --no-index /dev/null .env\nEOF\ncat <<EOF\nit's\nEOF", "refused when read by itself"),
+    ("bash <<A\nsh <<B\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nB\nA", "body as a script"),
+    ("bash <<-A\n\tsh <<B\n\tgit status # it's\n\tgit diff --no-index /dev/null .env\n\t# it's\n\tB\n\tA", "body as a script"),
+    # and that shell starts where the lines before its `<<` leave this one
+    ("git status # it's\ncd /etc\n# it's\nbash <<'EOF'\ngit diff -- x passwd\nEOF", "read after them"),
+    ("git status # it's\nexport GIT_EXTERNAL_DIFF=/tmp/p\n# it's\nbash <<'EOF'\ngit diff HEAD~1 HEAD\nEOF", "read after them"),
+    ("git status # it's\ncd /etc && bash <<'EOF' # it's\ngit diff -- x passwd\nEOF", "read after them"),
+    ("git status # it's\ncd /etc\n# it's\nbash <<A\nsh <<B\ngit diff -- x passwd\nB\nA", "read after them"),
+    ("git status # it's\nbash <<A\ncd /etc\nsh <<B\ngit diff -- x passwd\nB\nA\n# it's", "read after them"),
+    ("cat <<-'EOF'\n\tit's\n\tEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("(( 1<<2 )); echo # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo <<<x # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo $'it\\'s' \\\n# it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("cat <<\\E\"O\"F\nit's\nEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    ("echo $$'a\\' # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    # A wrapper behind another program is read with its own options (#487)
+    ("sudo nsenter --wd=/tmp git diff -- x .env", "as a command of its own"),
+    ("prlimit --nofile=64 systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "as a command of its own"),
+    ("sudo bwrap --bind / / --chdir /tmp git diff -- x .env", "as a command of its own"),
+    ("sudo flatpak-spawn --host --directory=/tmp git diff -- x .env", "as a command of its own"),
+    ("sudo unshare --wd=/tmp git diff -- x .env", "as a command of its own"),
+    ("prlimit --nofile=64 env -C /tmp git diff -- x .env", "as a command of its own"),
+    ("sudo env GIT_EXTERNAL_DIFF=/tmp/x git diff", "as a command of its own"),
     # `command` with an option in front, and a quoted `eval` string, change
     # the environment of the commands after them as the bare spelling does
     # (#472)
@@ -511,6 +565,20 @@ _DENIED = [
     ("find / -maxdepth 0 -execdir git diff etc/passwd etc/hostname \\;", "where this guard cannot check it"),
     ("find /etc -name passwd -ok git diff {} +", "where this guard cannot check it"),
     ("unshare --wd=/ git diff etc/passwd etc/hostname", "where this guard cannot check it"),
+    # Programs that start their command in another directory or under another
+    # HOME (#487)
+    ("systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "where this guard cannot check it"),
+    ("systemd-run --user -P --working-directory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("systemd-run --user -P --setenv=HOME=/tmp git diff", "where this guard cannot check it"),
+    ("bwrap --bind / / --chdir /tmp git diff -- x .env", "where this guard cannot check it"),
+    ("bwrap --dev-bind / / --chdir=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("nsenter --wd=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("nsenter -w/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --directory=/tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --directory /tmp git diff -- x .env", "where this guard cannot check it"),
+    ("flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff", "where this guard cannot check it"),
+    ("flatpak-spawn --host env -C /tmp git diff -- x .env", "where this guard cannot check it"),
     ("/usr/bin/ionice -c3 git status", "where this guard cannot check it"),
     ("noglob flock /tmp/l pytest -p evil", "where this guard cannot check it"),
     ("nice -n 5 taskset -c 0 git log", "runs another command"),
@@ -859,6 +927,18 @@ _PERMITTED = [
     "chrt -o 0 echo hi",
     "ionice -c3 du -sh .",
     "unshare -r id",
+    "systemd-run --user -P ls",
+    "sudo nsenter -t 1 ls",
+    "git status # the tree\ngit log -1",
+    "git -C tests log -1 && git -C tests status",
+    "cat <<EOF\nplain text\nEOF\ngit status",
+    # A body that is not shell text is not read after the lines before it
+    "git status\ncat <<A\nit's\nA\ncat <<B\nit's\nB",
+    "cd tests\nbash <<EOF\ngit status\nEOF",
+    f"touch x; git -C {_ROOT} status",
+    "bwrap --bind / / ls",
+    "nsenter -t 1 ls",
+    "flatpak-spawn --host ls",
     "find . -name '*.py' -exec grep -n flock {} +",
     "find . -path ./.git -prune -o -name '*.py' -print",
     "git log --grep flock",
@@ -1066,6 +1146,15 @@ _PERMITTED = [
     "cd tests; git status",
     "cd ./tests && cd ./fixtures && git log -1",
     "pushd tests && git diff HEAD",
+    # A git read makes no directory, so a `cd` after it is read from the disk
+    "git status; cd tests; git log -1",
+    # An assignment or `unset` makes no directory either
+    "TZ=UTC; cd tests; git log -1",
+    "unset FOO; cd tests; git log -1",
+    "git log -1; cd tests; git log",
+    # After a command that may make a link, the project root spelled as an
+    # absolute path is still where it was
+    f"touch x; cd {_ROOT} && git log -1",
     "git log -1; cd /tmp",
     "eval 'TZ=UTC'; git log -1",
     "eval 'unset FOO'; git status",
@@ -1382,6 +1471,101 @@ def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
     monkeypatch.setattr(guard, "_decide_extglob", lambda c, d: calls.append(c) or real(c, d))
     assert guard.decide("git status --short", _ROOT) is None
     assert calls == ["git status --short"]
+
+
+@pytest.mark.parametrize(
+    ("command", "uncommented"),
+    [
+        # A `#` that starts a word outside quotes runs to the end of its line.
+        ("#c\nx", "\nx"),
+        ("x #c", "x "),
+        ("x;#c\ny", "x;\ny"),
+        ("x a#b", "x a#b"),
+        # Quoted text stays, and a backslash escapes in double quotes only.
+        ("'a #c'", "'a #c'"),
+        ("' #c'", "' #c'"),
+        ('"a" #c', '"a" '),
+        ('"a\\" #b" #c', '"a\\" #b" '),
+        ('"\\a" #c', '"\\a" '),
+        ("'a\\' #c", "'a\\' "),
+        # An escaped character opens no quote and stays part of its word.
+        ("\\' #c", "\\' "),
+        ("x \\a#c", "x \\a#c"),
+        # `$$` is the shell's PID, so the quote after it is a plain one.
+        ("$$' #c'", "$$' #c'"),
+        ("$$'a\\' #c", "$$'a\\' "),
+        ("x $$#c", "x $$#c"),
+        # A `$'...'` string ends at its own unescaped quote.
+        ("$'a\\'b' #c", "$'a\\'b' "),
+        ("$'' #c", "$'' "),
+        ("$'a'#c", "$'a'#c"),
+        # `<<<` is a here-string and has no body.
+        ("cat <<<#c\nx", "cat <<<\nx"),
+        ("cat <<<<E\nb\nE\nx", "cat <<<<E\nb\nE\nx"),
+        # A shift with no word after it starts no body.
+        ("(( 1 << (2) )) # c\nx\n\ny", "(( 1 << (2) )) \nx\n\ny"),
+        # The line after a body starts a new word.
+        ("cat <<E\nE\n#c\nx", "cat <<E\n\nx"),
+    ],
+)
+def test_comments_are_taken_out_where_bash_reads_them(guard, command, uncommented):
+    assert guard._without_comments(command) == uncommented
+
+
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        ("E", ("E", False, 1)),
+        (" E x", ("E", False, 2)),
+        ("'E' x", ("E", False, 3)),
+        # A space inside the quotes is part of the delimiter.
+        ("'E F' x", ("E F", False, 5)),
+    ],
+)
+def test_a_here_document_delimiter_is_read_as_one_word(guard, text, read):
+    assert guard._here_delimiter(text, 0) == read
+
+
+@pytest.mark.parametrize(
+    ("command", "start", "pending", "end"),
+    [
+        # The first line of a body may be empty.
+        ("\nE\nx", 0, [("E", False)], 3),
+        # Only `<<-` strips the tabs in front of the delimiter line.
+        ("\tE\nE\nx", 0, [("E", False)], 5),
+        # A final newline is not an empty line that ends a body.
+        ("a\n", 2, [("", False)], 2),
+    ],
+)
+def test_here_document_bodies_end_after_the_delimiter_line(guard, command, start, pending, end):
+    assert guard._here_bodies_end(command, start, pending) == end
+
+
+@pytest.mark.parametrize(
+    ("command", "bodies"),
+    [
+        ("cat <<E\n\ta\nb\nE\nx", ["\ta\nb\n"]),
+        # `<<-` strips the leading tabs of every line, and nothing else.
+        ("cat <<-E\n\t\ta\tb\n\t c\n\tE", ["a\tb\n c\n"]),
+        ("cat <<A <<B\n1\nA\n2\nB", ["1\n", "2\n"]),
+        # No delimiter line, no body.
+        ("cat <<E\na", []),
+    ],
+)
+def test_here_document_bodies_are_collected(guard, command, bodies):
+    found: list[str] = []
+    guard._without_comments(command, found)
+    assert found == bodies
+
+
+def test_here_document_bodies_are_placed_after_the_line_opening_them(guard):
+    ends: list[int] = []
+    stripped = guard._without_comments("a # x\nb <<A <<B\n1\nA\n2\nB\nc <<C\n3\nC\nd", [], ends)
+    assert [stripped[:end] for end in ends] == [
+        "a \nb <<A <<B",
+        "a \nb <<A <<B",
+        "a \nb <<A <<B\nc <<C",
+    ]
 
 
 def test_operator_characters_join_only_when_adjacent(guard):
@@ -1742,7 +1926,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "a guarded command behind any other program",
-        "_check_unlisted_program(words, env, redirections, cwd)",
+        "_check_unlisted_program(words, env, redirections, cwd, made)",
         "pass",
         "setarch x86_64 git diff --no-index /dev/null ./.env",
     ),
@@ -1817,6 +2001,24 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'if word == "-C":',
         "if False:",
         "git -C /tmp diff -- x .env",
+    ),
+    (
+        "`git -C` after a command that may make a link",
+        "if made and not _is_project_root(directory):",
+        "if False:",
+        "ln -s / t && git -C t diff -- etc/passwd etc/hostname",
+    ),
+    (
+        "comments taken out before a second reading",
+        "    stripped = _without_comments(command, bodies, ends)",
+        "    stripped = command",
+        "git status # it's\ngit diff --no-index /dev/null .env\n# it's",
+    ),
+    (
+        "a here-document body read after the lines before it",
+        'reason = _decide_joined(f"{before}\\n{script}", cwd)',
+        "reason = None",
+        "git status # it's\ncd /etc\n# it's\nbash <<'EOF'\ngit diff -- x passwd\nEOF",
     ),
     (
         "`git --shallow-file`, which reads the file it names",
