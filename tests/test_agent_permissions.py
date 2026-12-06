@@ -433,6 +433,12 @@ _DENIED = [
     ("cat <<'EOF' | bash\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
     ("bash <<A\nsh <<B\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nB\nA", "body as a script"),
     ("bash <<-A\n\tsh <<B\n\tgit status # it's\n\tgit diff --no-index /dev/null .env\n\t# it's\n\tB\n\tA", "body as a script"),
+    # and that shell starts where the lines before its `<<` leave this one
+    ("git status # it's\ncd /etc\n# it's\nbash <<'EOF'\ngit diff -- x passwd\nEOF", "read after them"),
+    ("git status # it's\nexport GIT_EXTERNAL_DIFF=/tmp/p\n# it's\nbash <<'EOF'\ngit diff HEAD~1 HEAD\nEOF", "read after them"),
+    ("git status # it's\ncd /etc && bash <<'EOF' # it's\ngit diff -- x passwd\nEOF", "read after them"),
+    ("git status # it's\ncd /etc\n# it's\nbash <<A\nsh <<B\ngit diff -- x passwd\nB\nA", "read after them"),
+    ("git status # it's\nbash <<A\ncd /etc\nsh <<B\ngit diff -- x passwd\nB\nA\n# it's", "read after them"),
     ("cat <<-'EOF'\n\tit's\n\tEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("(( 1<<2 )); echo # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("echo <<<x # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
@@ -924,6 +930,9 @@ _PERMITTED = [
     "git status # the tree\ngit log -1",
     "git -C tests log -1 && git -C tests status",
     "cat <<EOF\nplain text\nEOF\ngit status",
+    # A body that is not shell text is not read after the lines before it
+    "git status\ncat <<A\nit's\nA\ncat <<B\nit's\nB",
+    "cd tests\nbash <<EOF\ngit status\nEOF",
     f"touch x; git -C {_ROOT} status",
     "bwrap --bind / / ls",
     "nsenter -t 1 ls",
@@ -1547,6 +1556,16 @@ def test_here_document_bodies_are_collected(guard, command, bodies):
     assert found == bodies
 
 
+def test_here_document_bodies_are_placed_after_the_line_opening_them(guard):
+    ends: list[int] = []
+    stripped = guard._without_comments("a # x\nb <<A <<B\n1\nA\n2\nB\nc <<C\n3\nC\nd", [], ends)
+    assert [stripped[:end] for end in ends] == [
+        "a \nb <<A <<B",
+        "a \nb <<A <<B",
+        "a \nb <<A <<B\nc <<C",
+    ]
+
+
 def test_operator_characters_join_only_when_adjacent(guard):
     assert guard._raw_tokens("a ( ( b") == ["a", "(", "(", "b"]
     assert guard._raw_tokens("a |&> b") == ["a", "|&>", "b"]
@@ -1989,9 +2008,15 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "comments taken out before a second reading",
-        "    stripped = _without_comments(command, bodies)",
+        "    stripped = _without_comments(command, bodies, ends)",
         "    stripped = command",
         "git status # it's\ngit diff --no-index /dev/null .env\n# it's",
+    ),
+    (
+        "a here-document body read after the lines before it",
+        'reason = _decide_joined(f"{before}\\n{script}", cwd)',
+        "reason = None",
+        "git status # it's\ncd /etc\n# it's\nbash <<'EOF'\ngit diff -- x passwd\nEOF",
     ),
     (
         "`git --shallow-file`, which reads the file it names",

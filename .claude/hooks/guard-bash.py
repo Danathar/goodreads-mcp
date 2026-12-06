@@ -45,7 +45,8 @@ Seven ways that used to come apart, all of them a bypass:
   That reading alone pairs the apostrophes of two comments and hides the lines
   between them inside one word, so a string it passes is read again with each
   comment and here-document body taken out (`_without_comments`, #487), and
-  each body is read by itself, since a shell may run it as a script.
+  each body is read by itself and after the lines up to its `<<`, since a
+  shell may run it as a script.
 * Brace expansion happens after the guard has looked and spells a denied flag
   out of tokens that do not contain it: `git diff --no-inde{x,x} a b` is
   `git diff --no-index --no-index a b` by the time git sees it. Braces are
@@ -2099,18 +2100,22 @@ def _here_bodies_end(
     return start
 
 
-def _without_comments(command: str, bodies: list[str] | None = None) -> str:
+def _without_comments(
+    command: str, bodies: list[str] | None = None, ends: list[int] | None = None
+) -> str:
     """`command` without what bash never reads as words: each comment, a `#`
     that starts a word outside quotes, up to its newline, and the body of each
     here-document. A quote left open in either one pairs with a later quote
     when the string is lexed as typed, and the lines between become part of
     one word: `git status # it's`, a `git diff --no-index` line and `# it's`
     reached the checks as one `git status` (#487). Each body taken out is
-    added to `bodies`."""
+    added to `bodies`, and to `ends` how much of the returned string runs up
+    to the end of the line holding its `<<`."""
     out: list[str] = []
     pending: list[tuple[str, bool]] = []
     quote = ""
     word_start = True
+    length = 0  # of the string in `out`
     i = 0
     while i < len(command):
         _spend()
@@ -2144,8 +2149,14 @@ def _without_comments(command: str, bodies: list[str] | None = None) -> str:
             if delimiter:
                 pending.append((delimiter, tabs))
         elif ch == "\n":
+            found: list[str] = []
+            i = _here_bodies_end(command, end, pending, found)
+            if bodies is not None:
+                bodies.extend(found)
+            if ends is not None:
+                ends.extend([length] * len(found))
             out.append(ch)
-            i = _here_bodies_end(command, end, pending, bodies)
+            length += 1
             pending = []
             word_start = True
             continue
@@ -2154,23 +2165,27 @@ def _without_comments(command: str, bodies: list[str] | None = None) -> str:
                 quote = ch
             word_start = ch in " \t" or ch in _PUNCTUATION
         out.append(command[i:end])
+        length += len(out[-1])
         i = end
     return "".join(out)
 
 
 def _decide_uncommented(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
     """`_decide_joined`, then the same with comments and here-document bodies
-    taken out (`_without_comments`), then on each of those bodies by itself,
-    its comments taken out, since a shell may be fed it as a script
-    (`bash <<EOF`). The later readings only ever add a refusal, so a `#` or
-    `<<` they misjudge (`${x# #}`, `((#))`) loosens nothing; a command refused
-    as typed keeps that reason.
+    taken out (`_without_comments`), then on each of those bodies, its
+    comments taken out, since a shell may be fed it as a script
+    (`bash <<EOF`). A body is read by itself, and again after the lines up to
+    its `<<`, since that shell starts in the directory and environment they
+    leave. The later readings only ever add a refusal, so a `#` or `<<` they
+    misjudge (`${x# #}`, `((#))`) loosens nothing; a command refused as typed
+    keeps that reason.
     """
     reason = _decide_joined(command, cwd)
     if reason is not None:
         return reason
     bodies: list[str] = []
-    stripped = _without_comments(command, bodies)
+    ends: list[int] = []
+    stripped = _without_comments(command, bodies, ends)
     if stripped != command:
         reason = _decide_joined(stripped, cwd)
         if reason is not None:
@@ -2179,15 +2194,35 @@ def _decide_uncommented(command: str, cwd: str | os.PathLike[str] | None) -> str
                 "the shell, and the command is refused once comments and "
                 f"here-document bodies are taken out: {reason}"
             )
+    scripts = [(body, stripped[:end]) for body, end in zip(bodies, ends)]
     # Reading a body adds the bodies written inside it to the end of the list.
-    for body in bodies:
+    for body, before in scripts:
         _spend()
-        reason = _decide_joined(_without_comments(body, bodies), cwd)
+        inner: list[str] = []
+        inner_ends: list[int] = []
+        script = _without_comments(body, inner, inner_ends)
+        scripts.extend(
+            (text, f"{before}\n{script[:end]}") for text, end in zip(inner, inner_ends)
+        )
+        reason = _decide_joined(script, cwd)
         if reason is not None:
             return (
                 "a shell may run a here-document body as a script, and one "
                 "here is refused when read by itself with its comments taken "
                 f"out: {reason}"
+            )
+        # A body that is not shell text (one apostrophe in prose) would leave
+        # the lines before it unparseable too, and refuse them for it.
+        try:
+            _tokenise(_decode_ansi_c(script))
+        except ValueError:
+            continue
+        reason = _decide_joined(f"{before}\n{script}", cwd)
+        if reason is not None:
+            return (
+                "a shell may run a here-document body as a script, which "
+                "starts where the lines before it leave the shell, and one "
+                f"here is refused when read after them: {reason}"
             )
     return None
 

@@ -190,8 +190,8 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   cannot be split into words is refused, even the harmless
   `git log -1 # it's the last one`. A string that passes that reading is read
   again with each comment and here-document body taken out, so apostrophes in
-  two of them cannot hide the lines between. Each body is also read by itself,
-  without its comments.
+  two of them cannot hide the lines between. Each body is also read without its
+  comments, by itself and after the lines up to its `<<`.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment
