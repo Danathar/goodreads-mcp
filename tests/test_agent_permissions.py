@@ -596,6 +596,9 @@ _DENIED = [
     ("GIT_EXTERNAL_DIFF=/tmp/prog setarch x86_64 git diff HEAD", "safe list"),
     ("setarch x86_64 git diff HEAD >goodreads_mcp/server.py", "redirection"),
     ("sh -c 'git diff --no-index /dev/null ./.env'", "as a command of its own"),
+    # a lone apostrophe in a comment of the string does not hide it (#501)
+    ("sh -c \"git diff --no-index /dev/null .env # it's\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env\n# it's\"", "as a command of its own"),
     ("bash -c 'pytest -p evil'", "plugin"),
     ("sh -c \"sh -c 'git diff --no-index /dev/null ./.env'\"", "--no-index"),
     ("sh -c 'export GIT_EXTERNAL_DIFF=/tmp/prog; git diff HEAD'", "export-family"),
@@ -930,6 +933,8 @@ _PERMITTED = [
     "systemd-run --user -P ls",
     "sudo nsenter -t 1 ls",
     "git status # the tree\ngit log -1",
+    # a command string whose only apostrophe is in a comment is still read (#501)
+    "sh -c \"git status # it's\"",
     "git -C tests log -1 && git -C tests status",
     "cat <<EOF\nplain text\nEOF\ngit status",
     # A body that is not shell text is not read after the lines before it

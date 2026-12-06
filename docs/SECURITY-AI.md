@@ -191,7 +191,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `git log -1 # it's the last one`. A string that passes that reading is read
   again with each comment and here-document body taken out, so apostrophes in
   two of them cannot hide the lines between. Each body is also read without its
-  comments, by itself and after the lines up to its `<<`.
+  comments, by itself and after the lines up to its `<<`. A command string
+  handed to another program (`sh -c "..."`) that cannot be split into words
+  only because of an apostrophe in a comment is read without its comments.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment

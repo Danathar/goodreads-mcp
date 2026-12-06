@@ -1434,6 +1434,21 @@ def _decide_after(text: str, cwd: Path, made: bool) -> str | None:
         _made_before = outer
 
 
+def _readable(text: str) -> str | None:
+    """`text` if it splits into words, else the same without its comments if
+    that does, else None. A lone apostrophe in a comment of a command string
+    (`sh -c "git diff ... # it's"`) opens nothing in the shell, so the string
+    must not be skipped as unparseable for it (#501)."""
+    for read in (str, _without_comments):
+        form = read(text)
+        try:
+            _tokenise(form)
+        except ValueError:
+            continue
+        return form
+    return None
+
+
 def _check_unlisted_program(
     words: list[str], env: list[str], redirections: list[str], cwd: Path, made: bool
 ) -> None:
@@ -1483,9 +1498,8 @@ def _check_unlisted_program(
                 _check_command(env + words[start:], cwd, redirections, made=made)
             for text in _command_strings(words[index]):
                 inner = text
-                try:
-                    _tokenise(text)
-                except ValueError:
+                text = _readable(text)
+                if text is None:
                     continue  # not valid shell: a shell handed it runs nothing
                 reason = _decide_after(text, cwd, made)
                 # The lexer leaves `$"git"` as the word `$git`; a shell runs git.
