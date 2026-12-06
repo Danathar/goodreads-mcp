@@ -427,6 +427,12 @@ _DENIED = [
     # not pair with a later one and hide the lines between (#487)
     ("git status # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("cat <<EOF\nit's\nEOF\ngit diff --no-index /dev/null .env\ncat <<EOF\nit's\nEOF", "comments and here-document"),
+    # nor inside a body that a shell is fed as a script, nested or not (#487)
+    ("bash <<'EOF'\ngit status # it's\ngit diff --no-index /dev/null .env\ngit status # it's\nEOF", "body as a script"),
+    ("sh <<EOF\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
+    ("cat <<'EOF' | bash\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nEOF", "body as a script"),
+    ("bash <<A\nsh <<B\ngit status # it's\ngit diff --no-index /dev/null .env\n# it's\nB\nA", "body as a script"),
+    ("bash <<-A\n\tsh <<B\n\tgit status # it's\n\tgit diff --no-index /dev/null .env\n\t# it's\n\tB\n\tA", "body as a script"),
     ("cat <<-'EOF'\n\tit's\n\tEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("(( 1<<2 )); echo # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("echo <<<x # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
@@ -1524,6 +1530,23 @@ def test_here_document_bodies_end_after_the_delimiter_line(guard, command, start
     assert guard._here_bodies_end(command, start, pending) == end
 
 
+@pytest.mark.parametrize(
+    ("command", "bodies"),
+    [
+        ("cat <<E\n\ta\nb\nE\nx", ["\ta\nb\n"]),
+        # `<<-` strips the leading tabs of every line, and nothing else.
+        ("cat <<-E\n\t\ta\tb\n\t c\n\tE", ["a\tb\n c\n"]),
+        ("cat <<A <<B\n1\nA\n2\nB", ["1\n", "2\n"]),
+        # No delimiter line, no body.
+        ("cat <<E\na", []),
+    ],
+)
+def test_here_document_bodies_are_collected(guard, command, bodies):
+    found: list[str] = []
+    guard._without_comments(command, found)
+    assert found == bodies
+
+
 def test_operator_characters_join_only_when_adjacent(guard):
     assert guard._raw_tokens("a ( ( b") == ["a", "(", "(", "b"]
     assert guard._raw_tokens("a |&> b") == ["a", "|&>", "b"]
@@ -1966,7 +1989,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "comments taken out before a second reading",
-        "    stripped = _without_comments(command)",
+        "    stripped = _without_comments(command, bodies)",
         "    stripped = command",
         "git status # it's\ngit diff --no-index /dev/null .env\n# it's",
     ),

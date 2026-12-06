@@ -359,7 +359,7 @@ def decide(
     With `cwd` set to "outside", the payload's `cwd`, and the directory the
     hook runs in, is a fresh directory outside the checkout: the Bash tool
     keeps a `cd` from an earlier call and reports where it is in every
-    payload (#949).
+    payload (Danathar/atomic-image-builder#949).
     """
     with tempfile.TemporaryDirectory() as outside:
         where = outside if cwd == OUTSIDE else str(ROOT)
