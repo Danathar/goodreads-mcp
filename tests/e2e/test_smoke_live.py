@@ -168,10 +168,29 @@ def test_author_books_live():
 def test_series_books_live():
     res = server.series_books("2767052", limit=10)
     assert res["series"] == "The Hunger Games"
-    # the main-sequence book 1 should be present and flagged primary
     main = [b for b in res["books"] if b["placement"] == "1"]
-    assert main and main[0]["is_primary"] is True
-    assert main[0]["title"] == "The Hunger Games"
+    assert main and main[0]["title"] == "The Hunger Games"
+    assert main[0]["book_id"] == "2767052"
+    assert main[0]["url"].startswith("https://www.goodreads.com/book/show/2767052")
+    if "note" in res:
+        # GraphQL was challenged and the series page answered (#499, #505);
+        # the page does not say which works are main-sequence.
+        assert main[0]["is_primary"] is None
+    else:
+        # the main-sequence book 1 should be flagged primary
+        assert main[0]["is_primary"] is True
+
+
+def test_series_page_lists_the_series_live():
+    """The series page route itself, whether or not GraphQL answers today:
+    `series_books` reads it when GraphQL is challenged (#505)."""
+    books, _ = server._series_page_books(
+        {"url": "https://www.goodreads.com/series/73758-the-hunger-games"}, 100
+    )
+    placements = {b["placement"]: b for b in books}
+    assert placements["1"]["book_id"] == "2767052"
+    assert placements["2"]["title"] == "Catching Fire"
+    assert all(b["book_id"] and b["url"] and b["author"] for b in books)
 
 
 def test_series_books_standalone_returns_note_live():

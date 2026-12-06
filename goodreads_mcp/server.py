@@ -37,10 +37,11 @@ import functools
 import html as html_mod
 import importlib.metadata
 import inspect
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin
 
 import anyio  # mcp's own async layer (it requires anyio>=4.5), not a new dependency
 import httpx
@@ -49,6 +50,7 @@ from mcp.types import ToolAnnotations
 
 from .client import (
     BASE,
+    GRAPHQL_BLOCKED_MESSAGE,
     GoodreadsClient,
     GraphQLBlocked,
     GraphQLError,
@@ -405,7 +407,7 @@ _Q_BOOK_IDS = (
     " id legacyId titleComplete title"
     " work{ id }"
     " primaryContributorEdge{ node{ id name webUrl } }"
-    " bookSeries{ series{ id title } } } }"
+    " bookSeries{ series{ id title webUrl } } } }"
 )
 _Q_SIMILAR = """
 query($id: ID!, $pagination: PaginationInput){
@@ -634,7 +636,11 @@ def _book_ids(book: dict[str, Any]) -> dict[str, Any]:
             continue
         series = membership.get("series") or {}
         series_memberships.append(
-            {"id": series.get("id"), "title": series.get("title")}
+            {
+                "id": series.get("id"),
+                "title": series.get("title"),
+                "url": series.get("webUrl"),
+            }
         )
     return {
         "legacy_id": _book_id(book.get("legacyId")),
@@ -1138,9 +1144,10 @@ def series_books(
     book_id/title/author/rating/url. Results paginate in batches and limit is
     capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), a book that is in no
-    series still gets its "not part of a series" answer; a book that is in
-    one raises GraphQLBlocked.
+    While Goodreads blocks its GraphQL backend (#499), the books come from
+    the series page instead (up to 100, in the page's order) and the result
+    carries a 'note' saying so; 'is_primary' is null there, because the page
+    does not say which entries are main-sequence works.
     """
     _validate_discovery_limit(limit)
     if series_index < 0:
@@ -1148,8 +1155,8 @@ def series_books(
     try:
         ids = _resolve_book_ids(book_id)
     except GraphQLBlocked:
-        # The book page still says whether the book is in a series (#499);
-        # listing a series' books needs GraphQL and raises the block below.
+        # The book page still says whether the book is in a series, and
+        # links each series' page (#499).
         ids = _book_ids_from_page(book_id)
     memberships = ids["series_memberships"]
     if not memberships:
@@ -1168,20 +1175,28 @@ def series_books(
             f"{len(memberships)} series membership(s)."
         )
     selected_series = memberships[series_index]
-    edges, has_more, _ = _paginated_graphql_edges(
-        _Q_SERIES,
-        "getWorksForSeries",
-        {
-            "input": {"id": selected_series["id"]},
-        },
-        limit,
-    )
-    books = []
-    for e in edges:
-        summary = _work_summary(e["node"])
-        summary["placement"] = e.get("seriesPlacement")
-        summary["is_primary"] = e.get("isPrimary")
-        books.append(summary)
+    try:
+        edges, has_more, _ = _paginated_graphql_edges(
+            _Q_SERIES,
+            "getWorksForSeries",
+            {
+                "input": {"id": selected_series["id"]},
+            },
+            limit,
+        )
+    except GraphQLBlocked:
+        # The series page lists up to 100 works, as many as `limit` allows,
+        # so it answers the whole call (#505).
+        books, has_more = _series_page_books(selected_series, limit)
+        blocked = True
+    else:
+        books = []
+        for e in edges:
+            summary = _work_summary(e["node"])
+            summary["placement"] = e.get("seriesPlacement")
+            summary["is_primary"] = e.get("isPrimary")
+            books.append(summary)
+        blocked = False
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
@@ -1190,7 +1205,95 @@ def series_books(
         "returned": len(books),
         "has_more": has_more,
         "books": books,
+        **({"note": _SERIES_BLOCKED_NOTE} if blocked else {}),
     }
+
+
+_SERIES_BLOCKED_NOTE = (
+    "Goodreads now blocks the series backend for this server (#499), so "
+    "these books were read from the series page, in its order. 'is_primary' "
+    "is null: the page does not say which entries are main-sequence works."
+)
+
+# A React component a Rails page renders server-side, with its props as an
+# HTML-escaped JSON attribute.
+_REACT_PROPS_RE = re.compile(
+    r'data-react-class="ReactComponents\.(\w+)"\s+data-react-props="([^"]*)"'
+)
+
+
+def _react_props(page: str, component: str) -> list[dict[str, Any]]:
+    """The props of every `component` React component on a Rails page, in
+    page order. The props are JSON the page embeds, so this reads data, not
+    markup (AGENTS.md, "The data surfaces"). Props that are not a JSON
+    object are skipped."""
+    found = []
+    for name, raw in _REACT_PROPS_RE.findall(page):
+        if name != component:
+            continue
+        try:
+            props = json.loads(html_mod.unescape(raw))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(props, dict):
+            found.append(props)
+    return found
+
+
+def _series_page_books(
+    series: dict[str, Any], limit: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """``(books, has_more)`` for `series_books`, read off the series page
+    `/series/{id}` while Goodreads blocks GraphQL (#499, #505).
+
+    The page is a Rails page with no `__NEXT_DATA__`; its `SeriesList`
+    components carry each work's best book, and their `seriesHeaders` its
+    placement ("Book 1", or null for an unnumbered work). The page lists up
+    to 100 works and its `FullPagePaginationControls` the series' total, so
+    `has_more` is true when works were left unread or sit on a later page.
+    A series with no link to its page raises the block; a page with no
+    series list raises ValueError, which must not read as an empty series.
+    """
+    match = re.search(r"/series/(\d+)", series.get("url") or "")
+    if not match:
+        raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
+    path = f"/series/{match.group(1)}"
+    page = gr.get(path).text
+    lists = _react_props(page, "SeriesList")
+    if not lists:
+        raise ValueError(f"No series list on the series page {path!r}.")
+    works: list[dict[str, Any]] = []
+    for props in lists:
+        headers = props.get("seriesHeaders") or []
+        for i, item in enumerate(props.get("series") or []):
+            book = (item or {}).get("book") or {}
+            if not book.get("bookId"):
+                continue
+            header = headers[i] if i < len(headers) else None
+            placement = (
+                header.removeprefix("Book ").strip() or None
+                if isinstance(header, str)
+                else None
+            )
+            author = book.get("author") or {}
+            works.append(
+                {
+                    "book_id": _book_id(book.get("bookId")),
+                    "title": book.get("bookTitleBare") or book.get("title"),
+                    "author": author.get("name"),
+                    "average_rating": parse_rating(book.get("avgRating")),
+                    "ratings_count": book.get("ratingsCount"),
+                    "cover": book.get("imageUrl"),
+                    "url": urljoin(BASE, book["bookUrl"]) if book.get("bookUrl") else None,
+                    "placement": placement,
+                    "is_primary": None,
+                }
+            )
+    want = _validate_discovery_limit(limit)
+    controls = _react_props(page, "FullPagePaginationControls")
+    total = controls[0].get("numWorks") if controls else None
+    has_more = len(works) > want or (isinstance(total, int) and total > len(works))
+    return works[:want], has_more
 
 
 @mcp.tool(annotations=_READ_ONLY)

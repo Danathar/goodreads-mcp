@@ -91,7 +91,9 @@ In rough order of robustness:
    raises `GraphQLBlocked`. The challenge is intermittent, so the client
    keeps no block window: every call tries GraphQL itself. `get_reviews` (unfiltered),
    `popular_books` (first chart page) and `series_books` (standalone check)
-   fall back to page `__NEXT_DATA__`; the other GraphQL tools raise it.
+   fall back to page `__NEXT_DATA__`, and `series_books` for a book in a
+   series reads the series page (item 4, #505); the other GraphQL tools
+   raise it.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
    `/user/show/{uid}` (the review-list page `/review/list/{uid}` went
@@ -100,6 +102,15 @@ In rough order of robustness:
    anything that has a surface above it. (`get_shelf` also fetches that page,
    only when page 1 of the feed is empty, and only to look for the
    private-profile marker; it parses nothing out of it, #358.)
+   **One exception, for the GraphQL block (#499, #505):** a GraphQL tool
+   whose data no surface above still serves may read its ordinary Rails
+   page. Read the JSON the page embeds (the `data-react-props` of its React
+   components), never the markup, and build each route against a real copy
+   of the page saved under `tests/fixtures/`, one PR per tool. The result
+   carries a `note` when it has fewer fields or items than GraphQL gives,
+   and `has_more` stays honest. `series_books` reads `/series/{id}` this
+   way. `similar_books`, `author_books`, `get_editions` and `book_lists`
+   have no route yet.
 5. **Shelf RSS** — `/review/list_rss/{user_id}?shelf=...`, structured XML.
    It was the most robust surface until Oct 2026, when Goodreads began
    answering it with 404 for every user id (#421). `get_shelf` still calls it
