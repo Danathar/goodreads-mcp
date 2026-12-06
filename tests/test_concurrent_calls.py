@@ -64,6 +64,22 @@ def test_every_tool_is_registered_as_a_coroutine_while_its_function_stays_sync()
         assert not inspect.iscoroutinefunction(body), f"{tool.name} body went async"
 
 
+def test_an_async_tool_is_registered_as_it_is_without_a_worker_thread():
+    """Only a plain ``def`` needs moving off the loop; a coroutine already yields.
+
+    Wrapping a coroutine function in a worker thread would run it in a thread
+    that has no event loop, where it would return an unawaited coroutine.
+    """
+
+    async def already_async(query: str) -> str:
+        return query
+
+    app = server.OffLoopFastMCP("t")
+    app.add_tool(already_async)
+
+    assert app._tool_manager.get_tool("already_async").fn is already_async
+
+
 def test_the_wrapper_advertises_the_same_schema_as_the_plain_function():
     """Clients see the schema FastMCP derives from the registered callable.
 
@@ -472,6 +488,32 @@ def test_an_uncancelled_call_follows_redirects(monkeypatch):
     resp = ToolCall().run(client.get, "/a")
 
     assert (resp.url.path, resp.text) == ("/b", "b")
+
+
+def test_a_request_outside_a_tool_call_follows_redirects(monkeypatch):
+    """The request hook has no tool call to consult and must let every hop through.
+
+    A test, or any caller that is not a tool call, uses the shared session
+    directly. Its hook then finds no current call; it must neither fail on
+    that nor stop the redirect.
+    """
+    real_client = httpx.Client
+    paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path == "/a":
+            return httpx.Response(301, headers={"Location": "/b"})
+        return httpx.Response(200, text="b")
+
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw)
+    )
+
+    resp = GoodreadsClient().get("/a")
+
+    assert (resp.url.path, resp.text) == ("/b", "b")
+    assert paths == ["/a", "/b"]
 
 
 def test_an_uncancelled_tool_call_behaves_like_a_plain_one(monkeypatch):
