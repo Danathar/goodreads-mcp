@@ -1457,7 +1457,8 @@ def _readable(text: str) -> list[str]:
     if _tokenises(text):
         return [text]
     texts: list[str] = []
-    # A lone backslash at the very end is dropped by bash, which runs the rest.
+    # A lone backslash at the very end is a word of its own to bash (`a \`
+    # runs `a` with the argument `\`), so the text is also read without it.
     if (len(text) - len(text.rstrip("\\"))) % 2:
         texts.extend(_readable(text[:-1]))
     bodies: list[str] = []
@@ -1483,7 +1484,8 @@ def _readable(text: str) -> list[str]:
     raw_lines = text.split("\n")
     lines = [_without_comments(line) for line in raw_lines]
     longest = ""
-    wholes = ["", ""]  # the longest leading lines as typed, and comment-free
+    typed = ""  # the longest leading lines as typed
+    uncommented = ""  # the longest leading lines with comments taken out
     for count, line in enumerate(lines):
         _spend()
         if _tokenises(line):
@@ -1496,12 +1498,14 @@ def _readable(text: str) -> list[str]:
         # leading lines are also read as typed, and with comments taken out of
         # them as a whole.
         prefix = "\n".join(raw_lines[: count + 1])
-        for candidate in (prefix, _without_comments(prefix)):
-            if _tokenises(candidate):
-                wholes[candidate is not prefix] = candidate
+        if _tokenises(prefix):
+            typed = prefix
+        prefix_uncommented = _without_comments(prefix)
+        if _tokenises(prefix_uncommented):
+            uncommented = prefix_uncommented
     if longest:
         texts.append(longest)
-    texts.extend(w for w in wholes if w)
+    texts.extend(w for w in (typed, uncommented) if w)
     return texts
 
 

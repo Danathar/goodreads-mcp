@@ -458,6 +458,15 @@ _DENIED = [
     ("bash -c \"echo a # it's\ngit diff --no-index /dev/null .env # x'y\necho 'q\"", "as a command of its own"),
     ("sh -c \"echo a # it's\ngit diff --no-index /dev/null .env\necho 'q\"", "as a command of its own"),
     ("bash -c \"git diff --no-index /dev/null .env \\\\\"", "as a command of its own"),
+    # the backslash that ends the string is a word of its own: it is dropped to read the rest,
+    # one at a time and only when the run of them is odd, and only the backslash is dropped
+    ("bash -c \"git diff --no-index /dev/null .env\\\\\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env \\\\\\\\\\\\\"", "as a command of its own"),
+    # lines joined by a backslash are read together, before a comment that has a quote
+    ("bash -c \"git diff --no-index /dev/null .env \\\na\\\n# it's\"", "as a command of its own"),
+    # a quote opened on a line before a `#` line carries over it, so the leading lines are read as typed
+    ("bash -c '# a\"b\necho \"x\ngit diff --no-index /dev/null .env\nx # c\"\n# a\"b'", "--no-index"),
+    ("bash -c 'git status\n# a\"b\ny\"\nx # c\"\n\\'", "could not parse"),
     ("bash -c \"echo '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
     ("bash -c \"echo a # it's\necho '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
     # The leading lines that split together are read, even when the first
@@ -917,6 +926,8 @@ _DENIED = [
 # no opinion on at all -- it must not become a general Bash gate.
 _PERMITTED = [
     "sh -c \"bash <<E\ngit status # it's\nE\"",
+    # a quote left open swallows the lines after it, so a trailing backslash runs nothing either
+    "bash -c 'echo \"z\na\\\ngit diff --no-index /dev/null .env\\\n\\'",
     "bash -c \"git status\necho 'x\"",
     # a command string that runs nothing is left alone, and so are the lines of one
     # that a quote opened on an earlier line swallows
