@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import contextvars
 import email.utils
+import html as html_mod
 import json
 import math
 import random
@@ -657,6 +658,30 @@ class GoodreadsClient:
         if not m:
             raise ValueError("No __NEXT_DATA__ blob found on page.")
         return json.loads(m.group(1))
+
+    # A React component a Rails page renders server-side, with its props as an
+    # HTML-escaped JSON attribute.
+    _REACT_PROPS_RE = re.compile(
+        r'data-react-class="ReactComponents\.(\w+)"\s+data-react-props="([^"]*)"'
+    )
+
+    @staticmethod
+    def parse_react_props(page: str, component: str) -> list[dict[str, Any]]:
+        """The props of every `component` React component on a Rails page, in
+        page order. The props are JSON the page embeds, so this reads data, not
+        markup (AGENTS.md, "The data surfaces"). Props that are not a JSON
+        object are skipped."""
+        found = []
+        for name, raw in GoodreadsClient._REACT_PROPS_RE.findall(page):
+            if name != component:
+                continue
+            try:
+                props = json.loads(html_mod.unescape(raw))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(props, dict):
+                found.append(props)
+        return found
 
     @staticmethod
     def parse_shelf_rss(xml_text: str) -> tuple[str | None, list[dict[str, Any]]]:

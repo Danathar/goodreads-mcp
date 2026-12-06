@@ -41,7 +41,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
-from urllib.parse import unquote, urljoin
+from urllib.parse import unquote
 
 import anyio  # mcp's own async layer (it requires anyio>=4.5), not a new dependency
 import httpx
@@ -1215,31 +1215,6 @@ _SERIES_BLOCKED_NOTE = (
     "is null: the page does not say which entries are main-sequence works."
 )
 
-# A React component a Rails page renders server-side, with its props as an
-# HTML-escaped JSON attribute.
-_REACT_PROPS_RE = re.compile(
-    r'data-react-class="ReactComponents\.(\w+)"\s+data-react-props="([^"]*)"'
-)
-
-
-def _react_props(page: str, component: str) -> list[dict[str, Any]]:
-    """The props of every `component` React component on a Rails page, in
-    page order. The props are JSON the page embeds, so this reads data, not
-    markup (AGENTS.md, "The data surfaces"). Props that are not a JSON
-    object are skipped."""
-    found = []
-    for name, raw in _REACT_PROPS_RE.findall(page):
-        if name != component:
-            continue
-        try:
-            props = json.loads(html_mod.unescape(raw))
-        except json.JSONDecodeError:
-            continue
-        if isinstance(props, dict):
-            found.append(props)
-    return found
-
-
 def _series_page_books(
     series: dict[str, Any], limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -1259,7 +1234,7 @@ def _series_page_books(
         raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
     path = f"/series/{match.group(1)}"
     page = gr.get(path).text
-    lists = _react_props(page, "SeriesList")
+    lists = gr.parse_react_props(page, "SeriesList")
     if not lists:
         raise ValueError(f"No series list on the series page {path!r}.")
     works: list[dict[str, Any]] = []
@@ -1276,6 +1251,7 @@ def _series_page_books(
                 else None
             )
             author = book.get("author") or {}
+            book_url = book.get("bookUrl")
             works.append(
                 {
                     "book_id": _book_id(book.get("bookId")),
@@ -1284,13 +1260,13 @@ def _series_page_books(
                     "average_rating": parse_rating(book.get("avgRating")),
                     "ratings_count": book.get("ratingsCount"),
                     "cover": book.get("imageUrl"),
-                    "url": urljoin(BASE, book["bookUrl"]) if book.get("bookUrl") else None,
+                    "url": BASE + book_url if book_url else None,
                     "placement": placement,
                     "is_primary": None,
                 }
             )
     want = _validate_discovery_limit(limit)
-    controls = _react_props(page, "FullPagePaginationControls")
+    controls = gr.parse_react_props(page, "FullPagePaginationControls")
     total = controls[0].get("numWorks") if controls else None
     has_more = len(works) > want or (isinstance(total, int) and total > len(works))
     return works[:want], has_more

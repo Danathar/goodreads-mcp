@@ -586,7 +586,7 @@ def test_react_props_reads_only_the_named_component_s_json_objects():
         + '<div data-react-class="ReactComponents.SeriesList" data-react-props="{oops"></div>'
         + _react("SeriesList", {"n": 3})
     )
-    assert server._react_props(page, "SeriesList") == [{"n": 1}, {"n": 3}]
+    assert GoodreadsClient.parse_react_props(page, "SeriesList") == [{"n": 1}, {"n": 3}]
 
 
 def test_react_props_skips_unreadable_json_after_a_readable_object():
@@ -595,7 +595,7 @@ def test_react_props_skips_unreadable_json_after_a_readable_object():
         _react("SeriesList", {"n": 1})
         + '<div data-react-class="ReactComponents.SeriesList" data-react-props="{oops"></div>'
     )
-    assert server._react_props(page, "SeriesList") == [{"n": 1}]
+    assert GoodreadsClient.parse_react_props(page, "SeriesList") == [{"n": 1}]
 
 
 def test_series_books_fallback_skips_a_list_with_no_series(blocked):
