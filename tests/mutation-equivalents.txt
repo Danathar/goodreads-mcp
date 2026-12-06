@@ -69,3 +69,45 @@ line: 2074
 was: elif moved is not None:
 now: elif True:
 why: when moved is None the body sets left to `left or None`, which is left unchanged
+
+file: .claude/hooks/guard-bash.py
+line: 1441
+was: return False
+now: return None
+why: the result is only tested for truth by its callers, and None and False are both false
+
+file: .claude/hooks/guard-bash.py
+line: 1475
+was: if _tokenises(_decode_ansi_c(script)):
+now: if True:
+why: `script` is added just above and `decide` decodes `$'...'` itself, so a script that does not split once decoded is refused from `script`; its copy after the lines before the here-document adds nothing
+
+file: .claude/hooks/guard-bash.py
+line: 1486
+was: joined = "\n".join(lines[: count + 1])
+now: joined = "\n".join(lines[: count + 0])
+why: the same lines are tried one iteration later; only all the lines at once is lost, and that string would have split as typed or once its comments were taken out, so it is read before this loop
+
+file: .claude/hooks/guard-bash.py
+line: 1486
+was: joined = "\n".join(lines[: count + 1])
+now: joined = "\n".join(lines[: count + 2])
+why: the same lines are tried one iteration earlier; only the first line alone is lost, and it is read by itself as a line of its own just above
+
+file: .claude/hooks/guard-bash.py
+line: 1548
+was: if reason is None and dollar != text:
+now: if False:
+why: `decide` refuses a `$"git"` command name itself (it is `$git` to the lexer), so the copy without the `$` finds nothing more
+
+file: .claude/hooks/guard-bash.py
+line: 1548
+was: if reason is None and dollar != text:
+now: if reason is None and dollar == text:
+why: `decide` refuses a `$"git"` command name itself (it is `$git` to the lexer), so the copy without the `$` finds nothing more
+
+file: .claude/hooks/guard-bash.py
+line: 1548
+was: if reason is None and dollar != text:
+now: if reason is None:
+why: when `dollar` equals `text` the second `decide` is the same call and finds the same thing (no reason)

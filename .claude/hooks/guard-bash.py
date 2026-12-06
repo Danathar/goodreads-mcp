@@ -1452,7 +1452,7 @@ def _readable(text: str) -> list[str]:
     and after the lines up to its `<<` (the way `_decide_uncommented` reads
     them). Failing that, bash still runs the lines before the first one it
     cannot parse, so each line (without its comment) that splits on its own and
-    the longest run of leading lines that split together are read. Every reading only ever adds
+    the most leading lines that split together are read. Every reading only ever adds
     a refusal."""
     if _tokenises(text):
         return [text]
@@ -1478,20 +1478,16 @@ def _readable(text: str) -> list[str]:
     # Each line is read without its own comment: an apostrophe in one line's
     # comment must not stop that line, or the lines after it, from being read.
     lines = [_without_comments(line) for line in text.split("\n")]
-    prefix = ""
+    longest = ""
     for count, line in enumerate(lines):
         _spend()
         if _tokenises(line):
             texts.append(line)
         joined = "\n".join(lines[: count + 1])
-        if prefix is not None and _tokenises(joined):
-            prefix = joined
-        else:
-            if prefix:
-                texts.append(prefix)
-            prefix = None
-    if prefix:
-        texts.append(prefix)
+        if _tokenises(joined):
+            longest = joined
+    if longest:
+        texts.append(longest)
     return texts
 
 
