@@ -139,12 +139,6 @@ class GraphQLBlocked(WAFChallenge):
     """
 
 
-# How long, in seconds, the client sends no GraphQL request after AppSync
-# answered one with the challenge. Every query in that window raises
-# GraphQLBlocked at once: asking again moments later only adds load to a
-# door that is closed. After it, one query checks whether the block lifted.
-GRAPHQL_BLOCK_RECHECK = 600.0
-
 GRAPHQL_BLOCKED_MESSAGE = (
     "Goodreads now blocks this request: since Dec 2026 its GraphQL backend "
     "answers clients that are not a real web browser with a browser challenge "
@@ -440,8 +434,6 @@ class GoodreadsClient:
     max_retries: int = 3
     _client: httpx.Client | None = None
     _graphql_config: tuple[str, str] | None = None
-    # time.monotonic() before which graphql() sends nothing (#499).
-    _graphql_blocked_until: float = 0.0
     _client_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _config_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _in_flight: threading.Semaphore = field(
@@ -623,12 +615,11 @@ class GoodreadsClient:
         just refused, the refusal is not a rotation: the original error is
         raised without posting the same pair again.
 
-        A WAF challenge in answer to the POST raises GraphQLBlocked, and for
-        GRAPHQL_BLOCK_RECHECK seconds after it every call raises the same
-        without sending anything (#499).
+        A WAF challenge in answer to the POST raises GraphQLBlocked (#499).
+        The challenge is intermittent, so nothing is remembered between
+        calls: each call tries GraphQL, and a tool that has a page fallback
+        uses it only when its own call is challenged.
         """
-        if time.monotonic() < self._graphql_blocked_until:
-            raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
         endpoint, key = self.graphql_config()
         try:
             try:
@@ -642,7 +633,6 @@ class GoodreadsClient:
                     raise
                 resp = self._graphql_post(endpoint, key, query, variables)
         except WAFChallenge as e:
-            self._graphql_blocked_until = time.monotonic() + GRAPHQL_BLOCK_RECHECK
             raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE) from e
         body = resp.json()
         data = body.get("data")

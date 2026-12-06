@@ -27,8 +27,8 @@ AGENTS.md and leave it out of here.
 ## 2026-12-06 - GraphQL browser challenge (#499), first slice
 
 **Done (PR open):** `graphql()` raises `GraphQLBlocked` (a `WAFChallenge`)
-when AppSync answers with the challenge, and sends nothing more for
-`GRAPHQL_BLOCK_RECHECK` seconds. Fallbacks to page `__NEXT_DATA__`:
+when AppSync answers with the challenge, and keeps no block window (the
+challenge is intermittent; each call tries GraphQL). Fallbacks to page `__NEXT_DATA__`:
 `get_reviews` with no filter, sort or search reads the 30 reviews the `.xml`
 book page embeds; `popular_books` reads the ~15 entries the chart page
 embeds; `series_books` reads the book page to tell a standalone book. Both

@@ -22,13 +22,13 @@ A **read-only** MCP server for Goodreads — built without the Goodreads API, be
 |---|---|
 | `search_books` | JSON autocomplete endpoint (stable) — book_id, title, author, rating, cover; `max_results` defaults to 10, but the endpoint returns about 5 matches at most |
 | `get_book` | `__NEXT_DATA__` via the `.xml` page (stable) — details, cover, ratings histogram, every series membership, review-language breakdown (`review_language_limit`, default 5, max 25); edition `publication_date` and the work's `first_published`, `original_title`, `language`, `isbn` / `isbn13` / `asin`, `author_url` (each null when absent) |
-| `get_reviews` | GraphQL — paginated reader reviews (text, rating, likes, date, spoiler flag, permalink); `limit` default 10, capped at 100; server-side `min_rating` / `max_rating` (1–5, min ≤ max), `sort` (`relevance` default, `newest`, `oldest`), `language` (two-letter code, as in `get_book`'s `review_languages`) and `search` over review text; `exclude_spoilers`; reports `has_more` |
-| `similar_books` | GraphQL — paginated "readers also enjoyed" recommendations; `limit` up to 100 |
-| `author_books` | GraphQL — paginated author bibliography, ranked by popularity, from any of their books, plus `author_url`; `limit` up to 100 |
-| `series_books` | GraphQL — paginated series books with reading-order placement; `series_index` (zero-based, in `get_book`'s `series_memberships` order) picks the series; `limit` up to 100 |
-| `get_editions` | GraphQL — paginated editions (format, ISBN, publisher, publication date as `publication_date` YYYY-MM-DD plus raw `publication_time` in epoch ms); `limit` up to 100 |
-| `book_lists` | GraphQL — paginated Listopia lists a book appears on (title, votes, size); `limit` up to 100 |
-| `popular_books` | GraphQL — most popular books by release `year`, or a single `month` (1–12), ranked; `limit` capped at 50 |
+| `get_reviews` | GraphQL (while Goodreads blocks it, #499: only the first 30 reviews of the `.xml` book page, in default order, with a `note`; a filter, sort, language, search or later page raises `GraphQLBlocked`) — paginated reader reviews (text, rating, likes, date, spoiler flag, permalink); `limit` default 10, capped at 100; server-side `min_rating` / `max_rating` (1–5, min ≤ max), `sort` (`relevance` default, `newest`, `oldest`), `language` (two-letter code, as in `get_book`'s `review_languages`) and `search` over review text; `exclude_spoilers`; reports `has_more` |
+| `similar_books` | GraphQL (raises `GraphQLBlocked` while Goodreads blocks it, #499) — paginated "readers also enjoyed" recommendations; `limit` up to 100 |
+| `author_books` | GraphQL (raises `GraphQLBlocked` while blocked, #499) — paginated author bibliography, ranked by popularity, from any of their books, plus `author_url`; `limit` up to 100 |
+| `series_books` | GraphQL (while blocked, #499: a standalone book still gets its "not part of a series" answer from the book page; a book in a series raises `GraphQLBlocked`) — paginated series books with reading-order placement; `series_index` (zero-based, in `get_book`'s `series_memberships` order) picks the series; `limit` up to 100 |
+| `get_editions` | GraphQL (raises `GraphQLBlocked` while blocked, #499) — paginated editions (format, ISBN, publisher, publication date as `publication_date` YYYY-MM-DD plus raw `publication_time` in epoch ms); `limit` up to 100 |
+| `book_lists` | GraphQL (raises `GraphQLBlocked` while blocked, #499) — paginated Listopia lists a book appears on (title, votes, size); `limit` up to 100 |
+| `popular_books` | GraphQL (while blocked, #499: the first ~15 entries of the chart page, with `has_more` and a `note`) — most popular books by release `year`, or a single `month` (1–12), ranked; `limit` capped at 50 |
 | `compare_books` | `get_book` for each id (`__NEXT_DATA__` via `.xml`) — ranks 1–10 distinct books by rating with positive/critical share; a repeated id is fetched once; more than 10 ids is refused; a book that fails comes back as an `error` entry; if Goodreads answers 429 or 503 the comparison stops there, keeps the books already fetched, and marks the rest as not fetched |
 | `get_shelf` | shelf RSS feed — books on a public shelf (rating and year as ints, `None` when absent; dates as `YYYY-MM-DD`; plus `cover`, `pages`, `my_review`); `page` starts at 1, about 100 items per page; `user_id` overrides the configured user; raises `LoginRequired` for a private profile, and `ShelfFeedUnavailable` while Goodreads answers the feed with 404 (since Oct 2026) |
 | `list_shelves` | best-effort HTML scrape of the public profile page — shelf names; raises `LoginRequired` for a private profile |
@@ -42,8 +42,17 @@ The five paginated discovery tools (`similar_books`, `author_books`, `series_boo
 > **WAF and login note:** Goodreads book HTML pages now sit behind an AWS WAF
 > JavaScript challenge (HTTP 202) that plain HTTP clients can't solve. `get_book`
 > routes around it via the `.xml`-suffixed page, so it still works without a
-> browser. If Goodreads ever extends the WAF to a path we depend on, the client
+> browser. If Goodreads extends the WAF to a path we depend on, the client
 > raises `WAFChallenge` with a clear message instead of a confusing parse error.
+> It has done so for its GraphQL backend since Dec 2026 (#499): `GraphQLBlocked`
+> (a `WAFChallenge`) is raised for every GraphQL query that is challenged. The
+> challenge is intermittent, so each call tries GraphQL again. Five tools
+> (`similar_books`, `author_books`, `get_editions`, `book_lists`, and
+> `series_books` for a book in a series) fail with it, as does `get_reviews`
+> with a filter, sort, language, search or past the first 30 reviews, and
+> `popular_books` past the chart page's first ~15 entries is cut to that page.
+> `get_reviews` and `popular_books` read those first pages off the book and
+> chart pages, and their results carry a `note` saying so.
 > The review-list page (`/review/list/{uid}`) became login-only in Sep 2026; the
 > client raises `LoginRequired` on a sign-in redirect for the same reason, and
 > `list_shelves` reads the public profile page instead.

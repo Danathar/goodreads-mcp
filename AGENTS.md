@@ -88,8 +88,8 @@ In rough order of robustness:
    the full Apollo state. **On these pages, parse the blob, never the markup.**
 3. **AppSync GraphQL** — the discovery and review tools. Since Dec 2026
    Goodreads answers its POSTs with the WAF challenge (#499): `graphql()`
-   raises `GraphQLBlocked` and sends nothing more for
-   `client.GRAPHQL_BLOCK_RECHECK` seconds. `get_reviews` (unfiltered),
+   raises `GraphQLBlocked`. The challenge is intermittent, so the client
+   keeps no block window: every call tries GraphQL itself. `get_reviews` (unfiltered),
    `popular_books` (first chart page) and `series_books` (standalone check)
    fall back to page `__NEXT_DATA__`; the other GraphQL tools raise it.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it

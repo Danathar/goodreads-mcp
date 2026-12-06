@@ -2,8 +2,9 @@
 
 Since Dec 2026 every AppSync POST from a client that is not a real browser
 comes back as the HTTP 202 challenge. `graphql()` raises `GraphQLBlocked`
-for it, a `WAFChallenge` whose message says Goodreads now blocks the request,
-and sends no further POST for `GRAPHQL_BLOCK_RECHECK` seconds. The tools whose
+for it, a `WAFChallenge` whose message says Goodreads now blocks the request.
+Nothing is remembered between calls: the challenge is intermittent, so each
+call tries GraphQL itself. The tools whose
 data a page still embeds fall back to that page's `__NEXT_DATA__`:
 
 * `get_reviews` with no filter, sort or search reads the first page of
@@ -29,7 +30,6 @@ from goodreads_mcp import client as client_mod
 from goodreads_mcp import server
 from goodreads_mcp.client import (
     BASE,
-    GRAPHQL_BLOCK_RECHECK,
     GoodreadsClient,
     GraphQLBlocked,
     WAFChallenge,
@@ -231,22 +231,14 @@ def test_a_challenged_graphql_post_raises_graphql_blocked(blocked):
     assert "#499" in str(excinfo.value)
 
 
-def test_graphql_sends_nothing_more_while_blocked(blocked):
+def test_graphql_tries_again_on_every_call(blocked):
+    """The challenge is intermittent, so a challenged call must not close the
+    door on the next one."""
     client, _, sent = blocked
     for _ in range(3):
         with pytest.raises(GraphQLBlocked):
             client.graphql("query { getBookByLegacyId(legacyId: 1) { legacyId } }")
-    assert _posts(sent) == 1
-
-
-def test_graphql_asks_again_once_the_recheck_window_has_passed(blocked):
-    client, _, sent = blocked
-    with pytest.raises(GraphQLBlocked):
-        client.graphql("query { getBookByLegacyId(legacyId: 1) { legacyId } }")
-    client._graphql_blocked_until -= GRAPHQL_BLOCK_RECHECK + 1
-    with pytest.raises(GraphQLBlocked):
-        client.graphql("query { getBookByLegacyId(legacyId: 1) { legacyId } }")
-    assert _posts(sent) == 2
+    assert _posts(sent) == 3
 
 
 # ------------------------------------------------------------ get_reviews
@@ -372,13 +364,12 @@ def test_get_reviews_fallback_skips_null_edges_and_reads_a_bare_review(blocked):
     assert res["reviews"][1]["text"] == "Plain"
 
 
-def test_get_reviews_fallback_on_a_page_without_a_root_query(blocked):
+def test_get_reviews_fallback_on_a_page_without_reviews_raises(blocked):
+    """No reviews connection on the page is not "this book has no reviews"."""
     _, pages, _ = blocked
     pages["/book/show/1.xml"] = _book_page(root=False)
-    res = server.get_reviews("1", limit=10)
-    assert res["returned"] == 0
-    assert res["total_text_reviews"] is None
-    assert res["title"] == "A Book: Complete"
+    with pytest.raises(ValueError, match="No reviews in the Apollo state"):
+        server.get_reviews("1", limit=10)
 
 
 # ---------------------------------------------------------- _resolve_refs
@@ -409,12 +400,18 @@ def test_series_books_tells_a_standalone_book_from_the_book_page(blocked):
     assert res["title"] == "A Book: Complete"
 
 
-def test_series_books_in_a_series_raises_the_block_after_one_post(blocked):
+def test_series_books_in_a_series_raises_the_block(blocked):
     _, pages, sent = blocked
     pages["/book/show/1.xml"] = _book_page(series=True)
     with pytest.raises(GraphQLBlocked, match="#499"):
         server.series_books("1")
-    assert _posts(sent) == 1
+    # The book lookup is challenged, the page shows a series, and the series
+    # query is tried (and challenged) on its own.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -451,14 +448,19 @@ def test_popular_books_falls_back_to_the_chart_page(blocked):
 
 def test_popular_books_returns_the_chart_page_when_more_is_asked_for(blocked):
     """A later page needs GraphQL: the page's entries stand, has_more stays
-    true, and no second POST is sent while the block is remembered."""
+    true. The later page is asked for on its own, and its challenge ends the
+    walk."""
     _, pages, sent = blocked
     pages["/book/popular_by_date/2025"] = _chart_page("works-by-release-date-2025")
     res = server.popular_books(2025, limit=20)
     assert res["returned"] == 2
     assert res["has_more"] is True
     assert "note" in res
-    assert _posts(sent) == 1
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/popular_by_date/2025"),
+        ("POST", "/graphql"),
+    ]
 
 
 def test_popular_books_notes_a_block_that_starts_after_the_first_page(monkeypatch):

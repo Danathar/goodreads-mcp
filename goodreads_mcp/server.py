@@ -1014,7 +1014,8 @@ _REVIEWS_BLOCKED_NOTE = (
 def _book_page_review_connection(apollo: dict[str, Any]) -> dict[str, Any]:
     """The reviews connection a `.xml` book page's Apollo state embeds, with
     its refs resolved, for get_reviews while Goodreads blocks GraphQL (#499).
-    Empty when the page has none."""
+    A page with no such field raises ValueError: "no connection" must not
+    read as "this book has no reviews"."""
     root = apollo.get("ROOT_QUERY")
     conn = next(
         (
@@ -1024,7 +1025,9 @@ def _book_page_review_connection(apollo: dict[str, Any]) -> dict[str, Any]:
         ),
         None,
     )
-    return _resolve_refs(apollo, conn) or {}
+    if not conn:
+        raise ValueError("No reviews in the Apollo state of the book page.")
+    return _resolve_refs(apollo, conn)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -1035,6 +1038,8 @@ def similar_books(book_id: str, limit: int = 10) -> dict[str, Any]:
     Each result has book_id/title/author/rating/url so you can chain into
     get_book or get_reviews. Results paginate in batches and limit is capped
     at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1058,6 +1063,8 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
     Resolves the book's primary author, then returns their works ranked by
     popularity. Each result has book_id/title/author/rating/url. Results
     paginate in batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1094,6 +1101,10 @@ def series_books(
     'is_primary' (a main-sequence entry vs companion), and the usual
     book_id/title/author/rating/url. Results paginate in batches and limit is
     capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), a book that is in no
+    series still gets its "not part of a series" answer; a book that is in
+    one raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     if series_index < 0:
@@ -1152,6 +1163,8 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
 
     Useful for "which edition / format / ISBN" questions. Results paginate in
     batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1195,6 +1208,8 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
     Each list has its title, total member votes, how many books it contains,
     and a 'url'. Good for "what kind of book is this / what's it grouped with"
     and for discovery. Results paginate in batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)

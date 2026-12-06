@@ -406,7 +406,7 @@ def test_a_bare_pytest_run_collects_the_offline_suite():
 def test_the_symptom_table_has_a_row_per_way_a_surface_can_break():
     rows = _table(_sections()["Read the failure by surface"])
     assert rows[0] == ["symptom", "surface", "what happened"]
-    assert len(rows) == 12, "header plus eleven symptoms"
+    assert len(rows) == 13, "header plus twelve symptoms"
     assert all(len(row) == 3 for row in rows)
 
 
@@ -426,6 +426,19 @@ def _symptom(fragment: str) -> str:
     matches = [row for row in rows if fragment in row[0]]
     assert len(matches) == 1, f"expected one row mentioning {fragment!r}"
     return matches[0][0]
+
+
+def test_the_graphql_blocked_row_names_the_exception_and_says_it_is_not_a_rotation():
+    """GraphQLBlocked is a WAFChallenge, but the WAF row says "gates that
+    path" and the 401/403 row says "rotated"; neither is what happened."""
+    row = [r for r in _table(_sections()["Read the failure by surface"])[1:]
+           if r[0] == _symptom("GraphQLBlocked")][0]
+    assert row[1] == "AppSync GraphQL"
+    assert "#499" in row[0]
+    assert "Dec 2026" in row[2]
+    assert "Not a key rotation" in row[2]
+    assert "intermittent" in row[2]
+    assert issubclass(client_mod.GraphQLBlocked, client_mod.WAFChallenge)
 
 
 def test_the_shelf_feed_row_names_the_exception_get_shelf_raises_on_404():
