@@ -10,7 +10,10 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
 * `get_reviews` with no filter, sort or search reads the first page of
   reviews the `.xml` book page carries;
 * `popular_books` reads the entries the chart page carries;
-* `series_books` reads the book page to tell a standalone book.
+* `series_books` reads the book page to tell a standalone book, and the
+  series page `/series/{id}` for a book in a series (#505). That page is a
+  Rails page with no `__NEXT_DATA__`; the works are the JSON props of its
+  `SeriesList` React components (fixture saved from the live page).
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
@@ -20,7 +23,9 @@ detected by the same code that detects it live.
 
 from __future__ import annotations
 
+import html
 import json
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -36,6 +41,12 @@ from goodreads_mcp.client import (
 )
 
 _ENDPOINT = "https://fake.appsync-api.us-east-1.amazonaws.com/graphql"
+
+# The Hunger Games series page, saved from Goodreads on 2026-12-06 (#505).
+_SERIES_PAGE = (
+    Path(__file__).parent / "fixtures" / "series-73758.html"
+).read_text(encoding="utf-8")
+_SERIES_URL = f"{BASE}/series/73758-the-hunger-games"
 
 
 def _challenge() -> httpx.Response:
@@ -89,6 +100,7 @@ def _book_page(
     complete: bool = True,
     extra_edges: tuple[Any, ...] = (),
     root: bool = True,
+    series_url: str | None = _SERIES_URL,
 ) -> str:
     """The `.xml` book page for book 1, embedding `reviews` reviews.
 
@@ -139,6 +151,7 @@ def _book_page(
             "__typename": "Series",
             "id": "kca://series/5",
             "title": "Arc",
+            "webUrl": series_url,
         },
     }
     for n in range(1, reviews + 1):
@@ -400,18 +413,236 @@ def test_series_books_tells_a_standalone_book_from_the_book_page(blocked):
     assert res["title"] == "A Book: Complete"
 
 
-def test_series_books_in_a_series_raises_the_block(blocked):
+def test_series_books_falls_back_to_the_series_page(blocked):
     _, pages, sent = blocked
     pages["/book/show/1.xml"] = _book_page(series=True)
-    with pytest.raises(GraphQLBlocked, match="#499"):
-        server.series_books("1")
-    # The book lookup is challenged, the page shows a series, and the series
-    # query is tried (and challenged) on its own.
+    pages["/series/73758"] = _SERIES_PAGE
+    res = server.series_books("1", limit=100)
+    assert res["book_id"] == "1"
+    assert res["title"] == "A Book: Complete"
+    assert res["series"] == "Arc"
+    assert res["series_index"] == 0
+    assert res["returned"] == 8
+    assert res["has_more"] is False
+    assert "#499" in res["note"]
+    assert res["books"][2] == {
+        "book_id": "2767052",
+        "title": "The Hunger Games",
+        "author": "Suzanne Collins",
+        "average_rating": 4.36,
+        "ratings_count": 10410581,
+        "cover": "https://i.gr-assets.com/images/S/compressed.photo.goodreads.com"
+        "/books/1586722975i/2767052._SX120_.jpg",
+        "url": f"{BASE}/book/show/2767052-the-hunger-games",
+        "placement": "1",
+        "is_primary": None,
+    }
+    # Both SeriesList components, in page order; unnumbered works have no
+    # placement.
+    assert [b["placement"] for b in res["books"]] == [
+        "0", "0.5", "1", "2", "3", "1-3", None, None,
+    ]
+    assert all(b["book_id"] and b["url"] for b in res["books"])
+    # The book lookup is challenged, the book page shows a series, the series
+    # query is tried (and challenged) on its own, then the series page.
     assert sent == [
         ("POST", "/graphql"),
         ("GET", "/book/show/1.xml"),
         ("POST", "/graphql"),
+        ("GET", "/series/73758"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("limit", "has_more"),
+    [
+        pytest.param(3, True, id="stopped-with-works-left"),
+        pytest.param(8, False, id="stopped-on-the-last-work"),
+    ],
+)
+def test_series_books_fallback_stops_at_the_limit(blocked, limit, has_more):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = _SERIES_PAGE
+    res = server.series_books("1", limit=limit)
+    assert res["returned"] == limit
+    assert [b["book_id"] for b in res["books"]][:2] == ["51901147", "214331246"]
+    assert res["has_more"] is has_more
+
+
+def test_series_books_fallback_has_more_when_the_series_runs_past_the_page(blocked):
+    """The page lists 100 works and says how many the series has; works on a
+    later page are unread."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = _SERIES_PAGE.replace("numWorks&quot;:8", "numWorks&quot;:150")
+    res = server.series_books("1", limit=100)
+    assert res["returned"] == 8
+    assert res["has_more"] is True
+
+
+def test_series_books_falls_back_when_only_the_series_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered (with the series' link); the series POST was
+    challenged."""
+    _, pages, sent = blocked
+    pages["/series/73758"] = _SERIES_PAGE
+    lookup = {
+        "getBookByLegacyId": {
+            "legacyId": 1,
+            "title": "A Book",
+            "bookSeries": [
+                {"series": {"id": "kca://series/5", "title": "Arc", "webUrl": _SERIES_URL}}
+            ],
+        }
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return lookup
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.series_books("1", limit=5)
+    assert res["series"] == "Arc"
+    assert res["returned"] == 5
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+    assert sent == [("GET", "/series/73758")]
+
+
+def test_the_book_ids_query_asks_for_the_series_link():
+    """The fallback needs the series' page; a lookup that answered must
+    carry it too."""
+    assert "series{ id title webUrl }" in server._Q_BOOK_IDS
+
+
+def test_series_books_without_a_series_link_raises_the_block(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True, series_url=None)
+    with pytest.raises(GraphQLBlocked, match="now blocks"):
+        server.series_books("1")
+    assert ("GET", "/series/73758") not in sent
+
+
+def test_series_books_on_a_series_page_without_a_list_raises(blocked):
+    """No series list on the page is not "this series has no books"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = "<html><body>Nothing here</body></html>"
+    with pytest.raises(ValueError, match="No series list on the series page '/series/73758'"):
+        server.series_books("1")
+
+
+def _react(component: str, props: Any) -> str:
+    return (
+        f'<div data-react-class="ReactComponents.{component}" '
+        f'data-react-props="{html.escape(json.dumps(props))}"></div>'
+    )
+
+
+def test_series_books_fallback_skips_empty_items_and_reads_a_bare_book(blocked):
+    """A null item or one with no book id is not a work; a work with fewer
+    headers than items, no author, rating or link still is, with nulls."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = _react(
+        "SeriesList",
+        {
+            "series": [
+                None,
+                {"book": {"title": "No id"}},
+                {"book": {"bookId": "7", "title": "Seven (Arc, #2)", "avgRating": "4.10"}},
+                {"book": {"bookId": "8", "bookTitleBare": "Eight"}},
+            ],
+            "seriesHeaders": [None, None, "Book 2", "Book "],
+        },
+    ) + _react("SeriesList", {"series": [{"book": {"bookId": 9}}], "seriesHeaders": None})
+    res = server.series_books("1", limit=10)
+    assert res["books"][0] == {
+        "book_id": "7",
+        "title": "Seven (Arc, #2)",
+        "author": None,
+        "average_rating": 4.1,
+        "ratings_count": None,
+        "cover": None,
+        "url": None,
+        "placement": "2",
+        "is_primary": None,
+    }
+    assert [b["title"] for b in res["books"]] == ["Seven (Arc, #2)", "Eight", None]
+    assert [b["placement"] for b in res["books"]] == ["2", None, None]
+    assert res["books"][2]["book_id"] == "9"
+    # No pagination controls: nothing says more works exist.
+    assert res["has_more"] is False
+
+
+def test_react_props_reads_only_the_named_component_s_json_objects():
+    page = (
+        _react("SeriesList", {"n": 1})
+        + _react("SeriesHeader", {"n": 2})
+        + _react("SeriesList", [1, 2])
+        + '<div data-react-class="ReactComponents.SeriesList" data-react-props="{oops"></div>'
+        + _react("SeriesList", {"n": 3})
+    )
+    assert GoodreadsClient.parse_react_props(page, "SeriesList") == [{"n": 1}, {"n": 3}]
+
+
+def test_react_props_skips_unreadable_json_after_a_readable_object():
+    """Props that do not parse are skipped, not read again as the props before."""
+    page = (
+        _react("SeriesList", {"n": 1})
+        + '<div data-react-class="ReactComponents.SeriesList" data-react-props="{oops"></div>'
+    )
+    assert GoodreadsClient.parse_react_props(page, "SeriesList") == [{"n": 1}]
+
+
+def test_series_books_fallback_skips_a_list_with_no_series(blocked):
+    """A SeriesList whose `series` is null or missing holds no works; the
+    lists after it are still read."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = (
+        _react("SeriesList", {"series": None, "seriesHeaders": None})
+        + _react("SeriesList", {"seriesHeaders": None})
+        + _react("SeriesList", {"series": [{"book": {"bookId": 9}}], "seriesHeaders": None})
+    )
+    res = server.series_books("1", limit=10)
+    assert [b["book_id"] for b in res["books"]] == ["9"]
+
+
+def test_series_books_fallback_reads_the_first_pagination_controls(blocked):
+    """The total comes from the first FullPagePaginationControls."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    pages["/series/73758"] = (
+        _react("SeriesList", {"series": [{"book": {"bookId": 9}}], "seriesHeaders": None})
+        + _react("FullPagePaginationControls", {"numWorks": 150})
+        + _react("FullPagePaginationControls", {"numWorks": 1})
+    )
+    res = server.series_books("1", limit=10)
+    assert res["has_more"] is True
+
+
+def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
+    lookup = {
+        "getBookByLegacyId": {
+            "legacyId": 1,
+            "title": "A Book",
+            "bookSeries": [{"series": {"id": "kca://series/5", "title": "Arc"}}],
+        }
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return lookup
+        return {"getWorksForSeries": {"edges": [], "pageInfo": {"hasNextPage": False}}}
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.series_books("1", limit=5)
+    assert res["series"] == "Arc"
+    assert "note" not in res
 
 
 @pytest.mark.parametrize(

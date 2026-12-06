@@ -84,6 +84,7 @@ _IMPLEMENTED_VALUES = {
 _INDENT_BY_SUFFIX = {
     "": 4,
     ".MIT": 4,
+    ".html": 4,
     ".json": 2,
     ".md": 4,
     ".mdc": 4,
