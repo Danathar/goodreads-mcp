@@ -50,6 +50,7 @@ from mcp.types import ToolAnnotations
 from .client import (
     BASE,
     GoodreadsClient,
+    GraphQLBlocked,
     GraphQLError,
     LoginRequired,
     ToolCall,
@@ -208,7 +209,13 @@ def _fetch_book_apollo(book_id: str) -> dict[str, Any]:
     bid = _match_book_id(book_id).group(0)
     if not bid.endswith(".xml"):
         bid += ".xml"
-    page = gr.get(f"/book/show/{bid}")
+    return _fetch_page_apollo(f"/book/show/{bid}", f"book page {bid!r}")
+
+
+def _fetch_page_apollo(path: str, what: str) -> dict[str, Any]:
+    """Fetch a Goodreads page and return the Apollo state in its
+    __NEXT_DATA__. ``what`` names the page in the error."""
+    page = gr.get(path)
     try:
         apollo = gr.parse_next_data(page.text)["props"]["pageProps"]["apolloState"]
     except (KeyError, TypeError):
@@ -216,8 +223,45 @@ def _fetch_book_apollo(book_id: str) -> dict[str, Any]:
     # A renamed key would otherwise reach the model as a bare KeyError,
     # "Error executing tool get_book: 'apolloState'" (#229).
     if not isinstance(apollo, dict):
-        raise ValueError(f"No apolloState in the __NEXT_DATA__ of book page {bid!r}.")
+        raise ValueError(f"No apolloState in the __NEXT_DATA__ of {what}.")
     return apollo
+
+
+def _root_field(apollo: dict[str, Any], name: str) -> Any:
+    """The first ROOT_QUERY field called ``name``, whatever arguments its key
+    carries (``getReviews({...})``), or None when the state has none."""
+    root = apollo.get("ROOT_QUERY")
+    return next(
+        (
+            value
+            for key, value in (root.items() if isinstance(root, dict) else ())
+            if key.split("(")[0] == name
+        ),
+        None,
+    )
+
+
+# How many `__ref` hops `_resolve_refs` follows from where it starts. The
+# deepest shape read off a page is a chart edge: Work, its bestBook, then the
+# book's author. Apollo entries point back at each other (a Book at its Work,
+# the Work at its bestBook), so an unbounded walk would never end.
+_MAX_REF_DEPTH = 3
+
+
+def _resolve_refs(apollo: dict[str, Any], value: Any, depth: int = 0) -> Any:
+    """`value` with every `{"__ref": key}` replaced by the Apollo entry it
+    names, so page data has the nested shape a GraphQL answer has and the
+    same summary helpers read both. A ref past `_MAX_REF_DEPTH` hops, or to
+    an entry the page lacks, becomes an empty dict."""
+    if isinstance(value, list):
+        return [_resolve_refs(apollo, item, depth) for item in value]
+    if not isinstance(value, dict):
+        return value
+    if "__ref" in value:
+        if depth >= _MAX_REF_DEPTH:
+            return {}
+        return _resolve_refs(apollo, apollo.get(value["__ref"]) or {}, depth + 1)
+    return {key: _resolve_refs(apollo, item, depth) for key, item in value.items()}
 
 
 def _make_deref(apollo: dict[str, Any]):
@@ -236,18 +280,13 @@ def _find_book(apollo: dict[str, Any], book_id: str) -> dict[str, Any]:
     own book, so "the first Book" is not a safe rule (#229). A page without
     that field falls back to the first Book that has a title.
     """
-    root = apollo.get("ROOT_QUERY")
-    refs = [
-        value
-        for key, value in (root.items() if isinstance(root, dict) else ())
-        if key.startswith("getBookByLegacyId(")
-    ]
-    if refs:
-        book = _make_deref(apollo)(refs[0])
+    ref = _root_field(apollo, "getBookByLegacyId")
+    if ref:
+        book = _make_deref(apollo)(ref)
         if not book.get("title"):
             raise ValueError(
                 f"No Book object in Apollo state for '{book_id}': "
-                f"getBookByLegacyId points at {refs[0]!r}."
+                f"getBookByLegacyId points at {ref!r}."
             )
         return book
     book = next(
@@ -576,7 +615,18 @@ def _book_by_legacy_id(query: str, book_id: str) -> dict[str, Any]:
 def _resolve_book_ids(book_id: str) -> dict[str, Any]:
     """Resolve a book_id to its book/work/contributor identifiers, legacyId,
     title, and every series membership in one GraphQL call."""
-    book = _book_by_legacy_id(_Q_BOOK_IDS, book_id)
+    return _book_ids(_book_by_legacy_id(_Q_BOOK_IDS, book_id))
+
+
+def _book_ids_from_page(book_id: str) -> dict[str, Any]:
+    """What `_resolve_book_ids` gives, read off the `.xml` book page instead
+    of GraphQL, for when Goodreads blocks GraphQL (#499)."""
+    apollo = _fetch_book_apollo(book_id)
+    return _book_ids(_resolve_refs(apollo, _find_book(apollo, book_id)))
+
+
+def _book_ids(book: dict[str, Any]) -> dict[str, Any]:
+    """The identifiers `_resolve_book_ids` returns, from a Book object."""
     contributor = (book.get("primaryContributorEdge") or {}).get("node") or {}
     series_memberships = []
     for membership in book.get("bookSeries") or []:
@@ -840,6 +890,10 @@ def get_reviews(
     The filters apply server-side, so total_text_reviews counts the matching
     reviews. 'has_more' is true when Goodreads has reviews this call did not
     read.
+
+    While Goodreads blocks its review backend (#499), a call with no filter,
+    sort or search returns the first page of reviews the book page shows,
+    with a 'note' saying so; a call with any of them raises GraphQLBlocked.
     """
     # Goodreads answers an impossible star filter with an empty page, which
     # would read as "this book has no reviews"; refuse it here instead.
@@ -860,31 +914,64 @@ def get_reviews(
     if limit < 0:
         raise ValueError("limit must be zero or greater.")
     want = min(limit, _MAX_REVIEWS)
-    book = _book_by_legacy_id(_Q_BOOK_BY_LEGACY, book_id)
-    work_id = (book.get("work") or {}).get("id")
-    if not work_id:
-        raise ValueError(f"Could not resolve work id for book {book_id!r}.")
 
-    filters: dict[str, Any] = {"resourceType": "WORK", "resourceId": work_id}
+    narrowing: dict[str, Any] = {}
     if min_rating is not None:
-        filters["ratingMin"] = min_rating
+        narrowing["ratingMin"] = min_rating
     if max_rating is not None:
-        filters["ratingMax"] = max_rating
+        narrowing["ratingMax"] = max_rating
     if _REVIEW_SORTS[sort]:
-        filters["sort"] = _REVIEW_SORTS[sort]
+        narrowing["sort"] = _REVIEW_SORTS[sort]
     if language is not None:
-        filters["languageCode"] = language
+        narrowing["languageCode"] = language
     # The site sends no search for an empty box; neither does this.
     if search and search.strip():
-        filters["searchText"] = search.strip()
+        narrowing["searchText"] = search.strip()
+
+    # The reviews connection the `.xml` book page embeds, set only when
+    # Goodreads blocks GraphQL (#499).
+    page_reviews: dict[str, Any] | None = None
+    try:
+        book = _book_by_legacy_id(_Q_BOOK_BY_LEGACY, book_id)
+    except GraphQLBlocked:
+        # The book page carries the first page of reviews in the default
+        # order, unfiltered. A filter, sort or search has no such page.
+        if narrowing:
+            raise
+        apollo = _fetch_book_apollo(book_id)
+        book = _find_book(apollo, book_id)
+        page_reviews = _book_page_review_connection(apollo)
+        work_id = None
+    else:
+        work_id = (book.get("work") or {}).get("id")
+        if not work_id:
+            raise ValueError(f"Could not resolve work id for book {book_id!r}.")
+
+    filters: dict[str, Any] = {
+        "resourceType": "WORK",
+        "resourceId": work_id,
+        **narrowing,
+    }
 
     def fetch_page(token: str | None) -> dict[str, Any]:
+        nonlocal page_reviews
+        if page_reviews is not None:
+            return page_reviews
         pagination: dict[str, Any] = {"limit": _REVIEW_PAGE_SIZE}
         if token:
             pagination["after"] = token
-        return gr.graphql(
-            _Q_REVIEWS, {"filters": filters, "pagination": pagination}
-        ).get("getReviews") or {}
+        try:
+            return gr.graphql(
+                _Q_REVIEWS, {"filters": filters, "pagination": pagination}
+            ).get("getReviews") or {}
+        except GraphQLBlocked:
+            # The reviews POST can be challenged after the lookup went
+            # through. Only an unfiltered first page has the book page to
+            # fall back on; a later page ends the walk (caught below).
+            if narrowing or token is not None:
+                raise
+            page_reviews = _book_page_review_connection(_fetch_book_apollo(book_id))
+            return page_reviews
 
     reviews: list[dict[str, Any]] = []
     total: int | None = None
@@ -892,7 +979,22 @@ def get_reviews(
     # getReviews answers hasNextPage with null on every page and marks its
     # last page with an empty cursor, so the cursor alone says more follow.
     walk = _walk_connection(fetch_page, _MAX_REVIEW_PAGES, cursor_only=True)
-    for conn, next_token in walk if want else ():
+    any_page_read = False
+    cut_short = False
+
+    def pages() -> Iterator[tuple[dict[str, Any], str | None]]:
+        # A later page that Goodreads challenges ends the walk; the reviews
+        # already read stand. A challenged first page has nothing to return.
+        nonlocal cut_short
+        try:
+            yield from walk
+        except GraphQLBlocked:
+            if not any_page_read:
+                raise
+            cut_short = True
+
+    for conn, next_token in pages() if want else ():
+        any_page_read = True
         if total is None:
             total = conn.get("totalCount")
         # Null edges and null reviews are skipped: they are not reviews, so
@@ -925,7 +1027,8 @@ def get_reviews(
                 break
         # A remaining cursor means unread reviews, even on an empty page.
         has_more = bool(unread or next_token)
-        if len(reviews) >= want:
+        # The book page has one page of reviews and no route to the next.
+        if len(reviews) >= want or page_reviews is not None:
             break
 
     return {
@@ -935,7 +1038,32 @@ def get_reviews(
         "returned": len(reviews),
         "has_more": has_more,
         "reviews": reviews,
+        **(
+            {"note": _REVIEWS_BLOCKED_NOTE}
+            if page_reviews is not None or cut_short
+            else {}
+        ),
     }
+
+
+_REVIEWS_BLOCKED_NOTE = (
+    "Goodreads now blocks the review backend for this server (#499), so "
+    "reviews may be limited to the first page (read from the book page when "
+    "the first page itself is blocked), in Goodreads' default order. Star "
+    "filters, sort, language, search and further pages may be unavailable "
+    "until Goodreads lifts the block."
+)
+
+
+def _book_page_review_connection(apollo: dict[str, Any]) -> dict[str, Any]:
+    """The reviews connection a `.xml` book page's Apollo state embeds, with
+    its refs resolved, for get_reviews while Goodreads blocks GraphQL (#499).
+    A page with no such field raises ValueError: "no connection" must not
+    read as "this book has no reviews"."""
+    conn = _root_field(apollo, "getReviews")
+    if not conn:
+        raise ValueError("No reviews in the Apollo state of the book page.")
+    return _resolve_refs(apollo, conn)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -946,6 +1074,8 @@ def similar_books(book_id: str, limit: int = 10) -> dict[str, Any]:
     Each result has book_id/title/author/rating/url so you can chain into
     get_book or get_reviews. Results paginate in batches and limit is capped
     at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -969,6 +1099,8 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
     Resolves the book's primary author, then returns their works ranked by
     popularity. Each result has book_id/title/author/rating/url. Results
     paginate in batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1005,11 +1137,20 @@ def series_books(
     'is_primary' (a main-sequence entry vs companion), and the usual
     book_id/title/author/rating/url. Results paginate in batches and limit is
     capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), a book that is in no
+    series still gets its "not part of a series" answer; a book that is in
+    one raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     if series_index < 0:
         raise ValueError("series_index must be zero or greater.")
-    ids = _resolve_book_ids(book_id)
+    try:
+        ids = _resolve_book_ids(book_id)
+    except GraphQLBlocked:
+        # The book page still says whether the book is in a series (#499);
+        # listing a series' books needs GraphQL and raises the block below.
+        ids = _book_ids_from_page(book_id)
     memberships = ids["series_memberships"]
     if not memberships:
         return {
@@ -1058,6 +1199,8 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
 
     Useful for "which edition / format / ISBN" questions. Results paginate in
     batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1101,6 +1244,8 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
     Each list has its title, total member votes, how many books it contains,
     and a 'url'. Good for "what kind of book is this / what's it grouped with"
     and for discovery. Results paginate in batches and limit is capped at 100.
+
+    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
@@ -1145,6 +1290,9 @@ def popular_books(
 
     Each entry has rank, count (members who added it), and the usual
     book_id/title/author/rating/url so you can chain into get_book/get_reviews.
+
+    While Goodreads blocks its chart backend (#499), the entries come from the
+    chart page itself (about 15) and the result carries a 'note' saying so.
     """
     if not 1000 <= year <= 9999:
         raise ValueError("year must be a 4-digit release year.")
@@ -1158,8 +1306,12 @@ def popular_books(
         else f"works-by-release-date-{year}"
     )
     want = min(limit, _MAX_POPULAR)
+    # Set once the walk had to stop short, or start from the chart page,
+    # because Goodreads blocks GraphQL (#499).
+    blocked = False
 
     def fetch_page(token: str | None) -> dict[str, Any]:
+        nonlocal blocked
         try:
             return gr.graphql(
                 _Q_TOP_LIST,
@@ -1171,6 +1323,11 @@ def popular_books(
                     "limit": _POPULAR_PAGE_SIZE,
                 },
             ).get("getTopList") or {}
+        except GraphQLBlocked:
+            if token is not None:
+                raise
+            blocked = True
+            return _chart_page_top_list(year, month)
         except GraphQLError as e:
             # Goodreads answers a chart it does not have (a future year, say)
             # with RESOURCE_NOT_FOUND on the first page. Later in the walk
@@ -1185,18 +1342,23 @@ def popular_books(
     entries: list[dict[str, Any]] = []
     has_more = False
     walk = _walk_connection(fetch_page, _MAX_POPULAR_PAGES)
-    for page, next_token in walk if want else ():
-        edges = [e for e in (page.get("edges") or []) if e and e.get("node")]
-        remaining = want - len(entries)
-        for edge in edges[:remaining]:
-            entry = {"rank": edge.get("rank"), "count": edge.get("count")}
-            entry.update(_node_summary(edge["node"]))
-            entries.append(entry)
-        # Same rule as _paginated_graphql_edges: the chart continues if the
-        # page says so, or if we stopped at `want` with entries left unread.
-        has_more = bool(next_token) or len(edges) > remaining
-        if len(entries) >= want:
-            break
+    try:
+        for page, next_token in walk if want else ():
+            edges = [e for e in (page.get("edges") or []) if e and e.get("node")]
+            remaining = want - len(entries)
+            for edge in edges[:remaining]:
+                entry = {"rank": edge.get("rank"), "count": edge.get("count")}
+                entry.update(_node_summary(edge["node"]))
+                entries.append(entry)
+            # Same rule as _paginated_graphql_edges: the chart continues if the
+            # page says so, or if we stopped at `want` with entries left unread.
+            has_more = bool(next_token) or len(edges) > remaining
+            if len(entries) >= want:
+                break
+    except GraphQLBlocked:
+        # A later page needs GraphQL. The entries already read stand, and
+        # has_more is still true: the page said more follow.
+        blocked = True
 
     return {
         "year": year,
@@ -1204,7 +1366,30 @@ def popular_books(
         "returned": len(entries),
         "has_more": has_more,
         "books": entries,
+        **({"note": _CHART_BLOCKED_NOTE} if blocked else {}),
     }
+
+
+_CHART_BLOCKED_NOTE = (
+    "Goodreads now blocks the chart backend for this server (#499), so the "
+    "list may be limited to the entries the chart page itself shows until "
+    "Goodreads lifts the block."
+)
+
+
+def _chart_page_top_list(year: int, month: int | None) -> dict[str, Any]:
+    """The first page of a popular-by-date chart, read off the chart page's
+    embedded Apollo state, for when Goodreads blocks GraphQL (#499). The page
+    is the one popular_books' docstring names; it embeds about 15 entries."""
+    path = f"/book/popular_by_date/{year}" + (f"/{month}" if month else "")
+    apollo = _fetch_page_apollo(path, repr(path))
+    if not isinstance(apollo.get("ROOT_QUERY"), dict):
+        raise ValueError(f"No apolloState in the __NEXT_DATA__ of {path!r}.")
+    conn = _root_field(apollo, "getTopList")
+    if not conn:
+        period = str(year) if month is None else f"{year}-{month:02d}"
+        raise ValueError(f"Goodreads has no popular-by-date chart for {period}.")
+    return _resolve_refs(apollo, conn)
 
 
 @mcp.tool(annotations=_READ_ONLY)

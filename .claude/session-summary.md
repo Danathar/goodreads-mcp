@@ -24,25 +24,26 @@ AGENTS.md and leave it out of here.
 
 ---
 
-## 2026-10-10 — six small tool-correctness fixes (#354, #357-#361)
+## 2026-12-06 - GraphQL browser challenge (#499), first slice
 
-**Done (PR open):** `get_book` skips null `bookGenres` / language-count
-entries; `search_books` raises a named `ValueError` for a non-list or non-JSON
-autocomplete body; `get_shelf` raises `LoginRequired` when page 1 is empty and
-`/user/show/{uid}` carries the private-profile marker (one extra request, empty
-page 1 only); `list_shelves` matches `&amp;shelf=`; `compare_books` dedupes ids
-and its docstring allows one id; `config.CONFIG_PATH` resolves lazily so a host
-with no home directory degrades to "no user id". 12 tests; quality.md count
-1727.
+**Done (PR open):** `graphql()` raises `GraphQLBlocked` (a `WAFChallenge`)
+when AppSync answers with the challenge, and keeps no block window (the
+challenge is intermittent; each call tries GraphQL). Fallbacks to page `__NEXT_DATA__`:
+`get_reviews` with no filter, sort or search reads the 30 reviews the `.xml`
+book page embeds; `popular_books` reads the ~15 entries the chart page
+embeds; `series_books` reads the book page to tell a standalone book. Both
+fallbacks add a `note`. Tests: `tests/test_graphql_blocked.py`.
 
-**In flight:** the PR above. Other agents have PRs on client backoff/GraphQL
-config (#355, #356, #370) and get_book/get_reviews/get_shelf (#367-#369); the
-quality.md count and this file will conflict between them.
+**In flight:** that PR. Live proof waits for the next nightly.
 
-**Blocked on:** #247's A/B/C choice is still not recorded here.
+**Blocked on:** nothing for the next slices.
 
 **Watch:**
-- #358: the private feed's own body was never seen live; if it carries a
-  marker, `get_shelf` could read that instead of fetching the profile.
-- The `.mcpb` ships `.claude/` and `docs/` whole; `.mcpbignore` excludes
-  neither.
+- These Rails HTML pages answered 200 with no challenge on 2026-12-06 and
+  are the candidates for the remaining tools: `/book/similar/{work_id}`,
+  `/author/list/{author_id}`, `/series/{series_id}`, `/work/editions/{work_id}`,
+  `/list/book/{work_id}`. The `.xml` book page gives the work and author
+  legacy ids and the series URL.
+- Filtered, sorted, searched or paged reviews have no route found.
+- The live tests for those tools and `test_graphql_config_resolves_live`
+  stay red until then.

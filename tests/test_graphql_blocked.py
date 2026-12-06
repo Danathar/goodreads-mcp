@@ -1,0 +1,635 @@
+"""Goodreads answers GraphQL with the WAF challenge (#499).
+
+Since Dec 2026 every AppSync POST from a client that is not a real browser
+comes back as the HTTP 202 challenge. `graphql()` raises `GraphQLBlocked`
+for it, a `WAFChallenge` whose message says Goodreads now blocks the request.
+Nothing is remembered between calls: the challenge is intermittent, so each
+call tries GraphQL itself. The tools whose
+data a page still embeds fall back to that page's `__NEXT_DATA__`:
+
+* `get_reviews` with no filter, sort or search reads the first page of
+  reviews the `.xml` book page carries;
+* `popular_books` reads the entries the chart page carries;
+* `series_books` reads the book page to tell a standalone book.
+
+Everything else that needs GraphQL raises `GraphQLBlocked`.
+
+These go through the real client with a mock transport, so the challenge is
+detected by the same code that detects it live.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+from goodreads_mcp import client as client_mod
+from goodreads_mcp import server
+from goodreads_mcp.client import (
+    BASE,
+    GoodreadsClient,
+    GraphQLBlocked,
+    WAFChallenge,
+)
+
+_ENDPOINT = "https://fake.appsync-api.us-east-1.amazonaws.com/graphql"
+
+
+def _challenge() -> httpx.Response:
+    return httpx.Response(
+        202,
+        headers={"content-type": "text/html; charset=utf-8"},
+        text=f"<html><script>{client_mod.WAF_MARKERS[0]}</script></html>",
+    )
+
+
+def _next_data_page(apollo: dict[str, Any]) -> str:
+    data = {"props": {"pageProps": {"apolloState": apollo}}}
+    return (
+        '<html><script id="__NEXT_DATA__" type="application/json">'
+        f"{json.dumps(data)}</script></html>"
+    )
+
+
+def _review(n: int, spoiler: bool = False) -> dict[str, dict[str, Any]]:
+    return {
+        f"Review:r{n}": {
+            "__typename": "Review",
+            "rating": 5 - n % 5,
+            "text": f"<b>Review</b><br>number {n}",
+            "spoilerStatus": spoiler,
+            "createdAt": 1600396415413,
+            "likeCount": n,
+            "commentCount": 1,
+            "creator": {"__ref": f"User:{n}"},
+            "shelving": {"__ref": f"Shelving:{n}"},
+        },
+        f"User:{n}": {
+            "__typename": "User",
+            "name": f"Reader {n}",
+            "webUrl": f"{BASE}/user/show/{n}",
+        },
+        f"Shelving:{n}": {
+            "__typename": "Shelving",
+            "webUrl": f"{BASE}/review/show/{n}",
+        },
+    }
+
+
+def _book_page(
+    *,
+    reviews: int = 3,
+    spoilers: tuple[int, ...] = (),
+    series: bool = False,
+    next_token: str | None = "next",
+    reviews_key: str = "getReviews",
+    complete: bool = True,
+    extra_edges: tuple[Any, ...] = (),
+    root: bool = True,
+) -> str:
+    """The `.xml` book page for book 1, embedding `reviews` reviews.
+
+    `reviews_key` is the ROOT_QUERY key of the reviews connection: the live
+    page keys it without arguments, Apollo can key it with them.
+    `extra_edges` are appended to the connection's edges as they are.
+    """
+    apollo: dict[str, Any] = {
+        "ROOT_QUERY": {
+            'getBookByLegacyId({"legacyId":"1"})': {"__ref": "Book:kca://book/1"},
+            reviews_key: {
+                "__typename": "BookReviewsConnection",
+                "totalCount": 120,
+                "edges": [
+                    {"node": {"__ref": f"Review:r{n}"}} for n in range(1, reviews + 1)
+                ]
+                + list(extra_edges),
+                "pageInfo": {"nextPageToken": next_token},
+            },
+        },
+        "Book:kca://book/1": {
+            "__typename": "Book",
+            "id": "kca://book/1",
+            "legacyId": 1,
+            "title": "A Book",
+            "titleComplete": "A Book: Complete",
+            "work": {"__ref": "Work:kca://work/1"},
+            "primaryContributorEdge": {"node": {"__ref": "Contributor:kca://author/9"}},
+            "bookSeries": (
+                [{"userPosition": "1", "series": {"__ref": "Series:kca://series/5"}}]
+                if series
+                else []
+            ),
+        },
+        "Work:kca://work/1": {
+            "__typename": "Work",
+            "id": "kca://work/1",
+            "legacyId": 11,
+            "bestBook": {"__ref": "Book:kca://book/1"},
+        },
+        "Contributor:kca://author/9": {
+            "__typename": "Contributor",
+            "id": "kca://author/9",
+            "name": "An Author",
+            "webUrl": f"{BASE}/author/show/9",
+        },
+        "Series:kca://series/5": {
+            "__typename": "Series",
+            "id": "kca://series/5",
+            "title": "Arc",
+        },
+    }
+    for n in range(1, reviews + 1):
+        apollo.update(_review(n, spoiler=n in spoilers))
+    if not complete:
+        del apollo["Book:kca://book/1"]["titleComplete"]
+    if not root:
+        del apollo["ROOT_QUERY"]
+    return _next_data_page(apollo)
+
+
+def _chart_page(name: str, entries: int = 2) -> str:
+    """A popular-by-date chart page embedding `entries` Work entries."""
+    apollo: dict[str, Any] = {
+        "ROOT_QUERY": {
+            f'getTopList({{"getTopListInput":{{"location":"ALL","name":"{name}",'
+            '"period":"A"},"pagination":{"after":null,"limit":15}})': {
+                "__typename": "TopListConnection",
+                "pageInfo": {"hasNextPage": True, "nextPageToken": "7B22"},
+                "edges": [
+                    {
+                        "__typename": "TopListWorkEdge",
+                        "rank": n,
+                        "count": 1000 - n,
+                        "node": {"__ref": f"Work:w{n}"},
+                    }
+                    for n in range(1, entries + 1)
+                ],
+            }
+        }
+    }
+    for n in range(1, entries + 1):
+        apollo[f"Work:w{n}"] = {
+            "__typename": "Work",
+            "stats": {"averageRating": 4.5, "ratingsCount": 100 * n},
+            "details": {"bestBook": {"__ref": f"Book:b{n}"}},
+        }
+        apollo[f"Book:b{n}"] = {
+            "__typename": "Book",
+            "legacyId": 100 + n,
+            "title": f"Chart Book {n}",
+            "webUrl": f"{BASE}/book/show/{100 + n}",
+            "imageUrl": f"https://images.example/{n}.jpg",
+            "primaryContributorEdge": {"node": {"__ref": f"Contributor:c{n}"}},
+            "work": {"__ref": f"Work:w{n}"},
+        }
+        apollo[f"Contributor:c{n}"] = {"__typename": "Contributor", "name": f"Writer {n}"}
+    return _next_data_page(apollo)
+
+
+@pytest.fixture
+def blocked(monkeypatch):
+    """A real `server.gr` whose GraphQL POSTs are all challenged.
+
+    `pages` maps a GET path to the HTML it answers. Returns the (method, path)
+    of every request, in order.
+    """
+    sent: list[tuple[str, str]] = []
+    pages: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append((request.method, request.url.path))
+        if request.method == "POST":
+            return _challenge()
+        if request.url.path in pages:
+            return httpx.Response(
+                200, headers={"content-type": "text/html"}, text=pages[request.url.path]
+            )
+        return httpx.Response(404)
+
+    client = GoodreadsClient()
+    client._client = httpx.Client(base_url=BASE, transport=httpx.MockTransport(handler))
+    client._graphql_config = (_ENDPOINT, "da2-test")
+    monkeypatch.setattr(server, "gr", client)
+    return client, pages, sent
+
+
+def _posts(sent: list[tuple[str, str]]) -> int:
+    return sum(1 for method, _ in sent if method == "POST")
+
+
+# ------------------------------------------------------------- graphql()
+
+
+def test_a_challenged_graphql_post_raises_graphql_blocked(blocked):
+    client, _, _ = blocked
+    with pytest.raises(GraphQLBlocked, match="now blocks") as excinfo:
+        client.graphql("query { getBookByLegacyId(legacyId: 1) { legacyId } }")
+    assert isinstance(excinfo.value, WAFChallenge)
+    assert "#499" in str(excinfo.value)
+
+
+def test_graphql_tries_again_on_every_call(blocked):
+    """The challenge is intermittent, so a challenged call must not close the
+    door on the next one."""
+    client, _, sent = blocked
+    for _ in range(3):
+        with pytest.raises(GraphQLBlocked):
+            client.graphql("query { getBookByLegacyId(legacyId: 1) { legacyId } }")
+    assert _posts(sent) == 3
+
+
+# ------------------------------------------------------------ get_reviews
+
+
+def test_get_reviews_falls_back_to_the_book_page_reviews(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3)
+    res = server.get_reviews("1", limit=10)
+    assert res["book_id"] == "1"
+    assert res["title"] == "A Book: Complete"
+    assert res["total_text_reviews"] == 120
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+    first = res["reviews"][0]
+    assert first == {
+        "reviewer": "Reader 1",
+        "rating": 4,
+        "text": "Review number 1",
+        "likes": 1,
+        "comments": 1,
+        "date": "2020-09-18",
+        "spoiler": False,
+        "url": f"{BASE}/review/show/1",
+        "reviewer_url": f"{BASE}/user/show/1",
+    }
+    assert sent == [("POST", "/graphql"), ("GET", "/book/show/1.xml")]
+
+
+def test_get_reviews_fallback_stops_at_the_limit(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3)
+    res = server.get_reviews("1", limit=2)
+    assert [r["reviewer"] for r in res["reviews"]] == ["Reader 1", "Reader 2"]
+    assert res["has_more"] is True
+
+
+def test_get_reviews_fallback_drops_spoilers_when_asked(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3, spoilers=(2,))
+    res = server.get_reviews("1", limit=10, exclude_spoilers=True)
+    assert [r["reviewer"] for r in res["reviews"]] == ["Reader 1", "Reader 3"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_rating": 4},
+        {"max_rating": 2},
+        {"sort": "newest"},
+        {"language": "es"},
+        {"search": "astrophage"},
+    ],
+)
+def test_get_reviews_with_a_filter_raises_the_block(blocked, kwargs):
+    """The book page has only the default first page: a filtered answer
+    from it would be wrong, so the block is the answer."""
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3)
+    with pytest.raises(GraphQLBlocked, match="#499"):
+        server.get_reviews("1", limit=5, **kwargs)
+    assert all(method == "POST" for method, _ in sent)
+
+
+def test_get_reviews_fallback_keeps_spoilers_by_default_and_flags_them(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3, spoilers=(2,))
+    res = server.get_reviews("1", limit=10)
+    assert [r["spoiler"] for r in res["reviews"]] == [False, True, False]
+
+
+def test_get_reviews_fallback_reads_a_connection_keyed_with_arguments(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(
+        reviews=2, reviews_key='getReviews({"filters":{"resourceType":"WORK"}})'
+    )
+    assert server.get_reviews("1", limit=10)["returned"] == 2
+
+
+def test_get_reviews_fallback_falls_back_to_the_plain_title(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(complete=False)
+    assert server.get_reviews("1")["title"] == "A Book"
+
+
+@pytest.mark.parametrize(
+    ("limit", "has_more"),
+    [
+        pytest.param(2, True, id="stopped-with-reviews-left"),
+        pytest.param(3, False, id="stopped-on-the-last-review"),
+        pytest.param(10, False, id="read-them-all"),
+    ],
+)
+def test_get_reviews_fallback_has_more_without_a_next_page(blocked, limit, has_more):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3, next_token=None)
+    res = server.get_reviews("1", limit=limit)
+    assert res["returned"] == min(limit, 3)
+    assert res["has_more"] is has_more
+
+
+def test_get_reviews_fallback_returns_nothing_for_a_zero_limit(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3)
+    res = server.get_reviews("1", limit=0)
+    assert res["returned"] == 0
+    assert res["reviews"] == []
+
+
+def test_get_reviews_fallback_skips_null_edges_and_reads_a_bare_review(blocked):
+    """A null edge or node is not a review; a review with no creator or
+    shelving still is, with null names and links."""
+    _, pages, _ = blocked
+    bare = {"node": {"rating": 3, "text": "Plain"}}
+    pages["/book/show/1.xml"] = _book_page(
+        reviews=1, extra_edges=(None, {"node": None}, bare)
+    )
+    res = server.get_reviews("1", limit=10)
+    assert res["returned"] == 2
+    assert res["reviews"][1]["reviewer"] is None
+    assert res["reviews"][1]["url"] is None
+    assert res["reviews"][1]["text"] == "Plain"
+
+
+def test_get_reviews_fallback_on_a_page_without_reviews_raises(blocked):
+    """No reviews connection on the page is not "this book has no reviews"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(root=False)
+    with pytest.raises(ValueError, match="No reviews in the Apollo state"):
+        server.get_reviews("1", limit=10)
+
+
+# ---------------------------------------------------------- _resolve_refs
+
+
+def test_resolve_refs_follows_three_hops_and_no_more():
+    """Apollo entries point back at each other; the walk must end."""
+    apollo = {"A": {"n": 1, "next": {"__ref": "A"}}}
+    assert server._resolve_refs(apollo, {"__ref": "A"}) == {
+        "n": 1,
+        "next": {"n": 1, "next": {"n": 1, "next": {}}},
+    }
+
+
+def test_resolve_refs_reads_a_missing_entry_as_empty():
+    assert server._resolve_refs({}, [{"__ref": "gone"}, 5]) == [{}, 5]
+
+
+# ----------------------------------------------------------- series_books
+
+
+def test_series_books_tells_a_standalone_book_from_the_book_page(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    res = server.series_books("1")
+    assert res["series"] is None
+    assert res["books"] == []
+    assert res["title"] == "A Book: Complete"
+
+
+def test_series_books_in_a_series_raises_the_block(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(series=True)
+    with pytest.raises(GraphQLBlocked, match="#499"):
+        server.series_books("1")
+    # The book lookup is challenged, the page shows a series, and the series
+    # query is tried (and challenged) on its own.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "tool", [server.similar_books, server.author_books, server.get_editions, server.book_lists]
+)
+def test_the_other_discovery_tools_raise_the_block(blocked, tool):
+    with pytest.raises(GraphQLBlocked, match="now blocks"):
+        tool("1")
+
+
+# ---------------------------------------------------------- popular_books
+
+
+def test_popular_books_falls_back_to_the_chart_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/popular_by_date/2025"] = _chart_page("works-by-release-date-2025")
+    res = server.popular_books(2025, limit=2)
+    assert res["returned"] == 2
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+    assert res["books"][0] == {
+        "rank": 1,
+        "count": 999,
+        "book_id": "101",
+        "title": "Chart Book 1",
+        "author": "Writer 1",
+        "average_rating": 4.5,
+        "ratings_count": 100,
+        "cover": "https://images.example/1.jpg",
+        "url": f"{BASE}/book/show/101",
+    }
+    assert sent == [("POST", "/graphql"), ("GET", "/book/popular_by_date/2025")]
+
+
+def test_popular_books_returns_the_chart_page_when_more_is_asked_for(blocked):
+    """A later page needs GraphQL: the page's entries stand, has_more stays
+    true. The later page is asked for on its own, and its challenge ends the
+    walk."""
+    _, pages, sent = blocked
+    pages["/book/popular_by_date/2025"] = _chart_page("works-by-release-date-2025")
+    res = server.popular_books(2025, limit=20)
+    assert res["returned"] == 2
+    assert res["has_more"] is True
+    assert "note" in res
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/popular_by_date/2025"),
+        ("POST", "/graphql"),
+    ]
+
+
+def test_popular_books_notes_a_block_that_starts_after_the_first_page(monkeypatch):
+    """GraphQL answered page 1 and was blocked on page 2."""
+    edge = {
+        "rank": 1,
+        "count": 5,
+        "node": {"__typename": "Book", "legacyId": 7, "title": "Seven"},
+    }
+    answers = iter(
+        [{"getTopList": {"edges": [edge], "pageInfo": {"hasNextPage": True, "nextPageToken": "t"}}}]
+    )
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        for answer in answers:
+            return answer
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.popular_books(2025, limit=10)
+    assert res["returned"] == 1
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
+def test_popular_books_carries_no_note_when_graphql_answers(monkeypatch):
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        return {"getTopList": {"edges": [], "pageInfo": {"hasNextPage": False}}}
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    assert "note" not in server.popular_books(2025, limit=5)
+
+
+def test_popular_books_reads_the_month_chart_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/popular_by_date/2025/12"] = _chart_page("books-by-release-date-2025-12")
+    res = server.popular_books(2025, 12, limit=1)
+    assert res["returned"] == 1
+    assert ("GET", "/book/popular_by_date/2025/12") in sent
+
+
+def test_popular_books_names_a_chart_the_page_does_not_have(blocked):
+    _, pages, _ = blocked
+    pages["/book/popular_by_date/3000"] = _next_data_page({"ROOT_QUERY": {}})
+    with pytest.raises(ValueError, match="no popular-by-date chart for 3000"):
+        server.popular_books(3000, limit=5)
+
+
+def test_popular_books_names_a_month_chart_the_page_does_not_have(blocked):
+    _, pages, _ = blocked
+    pages["/book/popular_by_date/3000/2"] = _next_data_page({"ROOT_QUERY": {}})
+    with pytest.raises(ValueError, match="no popular-by-date chart for 3000-02"):
+        server.popular_books(3000, 2, limit=5)
+
+
+def test_popular_books_names_a_chart_page_without_apollo_state(blocked):
+    _, pages, _ = blocked
+    pages["/book/popular_by_date/2025"] = _next_data_page({})
+    with pytest.raises(ValueError, match="No apolloState"):
+        server.popular_books(2025, limit=5)
+
+
+def test_popular_books_reads_a_page_whose_edges_are_null(monkeypatch):
+    """Goodreads can send `edges: null` rather than an empty list."""
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        return {"getTopList": {"edges": None, "pageInfo": {"hasNextPage": False}}}
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.popular_books(2025, limit=5)
+    assert res["books"] == []
+    assert res["returned"] == 0
+    assert res["has_more"] is False
+
+
+def test_get_reviews_carries_no_note_when_graphql_answers(monkeypatch):
+    review = {
+        "spoilerStatus": False,
+        "creator": {"name": "Reader"},
+        "text": "Fine.",
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return {
+                "getBookByLegacyId": {
+                    "legacyId": 1,
+                    "title": "A Book",
+                    "work": {"id": "kca://work/1"},
+                }
+            }
+        return {
+            "getReviews": {
+                "totalCount": 1,
+                "edges": [{"node": review}],
+                "pageInfo": {"nextPageToken": None},
+            }
+        }
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=5)
+    assert res["returned"] == 1
+    assert "note" not in res
+
+
+_LOOKUP = {
+    "getBookByLegacyId": {
+        "legacyId": 1,
+        "title": "A Book",
+        "work": {"id": "kca://work/1"},
+    }
+}
+
+
+def test_get_reviews_falls_back_when_only_the_reviews_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered; the reviews POST was challenged."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(reviews=3, next_token="t")
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=50)
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
+def test_get_reviews_keeps_the_reviews_read_when_a_later_page_is_challenged(
+    monkeypatch,
+):
+    edge = {"node": {"spoilerStatus": False, "creator": {"name": "R"}, "text": "x"}}
+    answers = iter(
+        [
+            {
+                "getReviews": {
+                    "totalCount": 99,
+                    "edges": [edge, edge],
+                    "pageInfo": {"nextPageToken": "t"},
+                }
+            }
+        ]
+    )
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        for answer in answers:
+            return answer
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_reviews("1", limit=50)
+    assert res["returned"] == 2
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
+def test_get_reviews_filter_with_a_challenged_reviews_post_raises(monkeypatch):
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_BY_LEGACY:
+            return _LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    with pytest.raises(GraphQLBlocked):
+        server.get_reviews("1", min_rating=4)

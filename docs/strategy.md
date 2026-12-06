@@ -24,8 +24,8 @@ Three things follow from that:
    rotated GraphQL key, a WAF extended to one more path. Offline tests run on
    fixtures and cannot see it, so the nightly live run does
    ([`maintenance.md`](maintenance.md)).
-2. **It fails loudly.** `WAFChallenge`, `LoginRequired` and `GraphQLError` are
-   raised instead of feeding bad markup to a parser.
+2. **It fails loudly.** `WAFChallenge` (and its subclass `GraphQLBlocked`), `LoginRequired` and
+   `GraphQLError` are raised instead of feeding bad markup to a parser.
 3. **Every change is checked before it lands.** Agents propose; Hive's merge
    lane merges after CI and review. A person merges only
    `.github/rulesets/**` and `.github/CODEOWNERS`

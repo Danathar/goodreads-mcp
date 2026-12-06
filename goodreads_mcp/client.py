@@ -9,6 +9,9 @@ on five unofficial-but-stable read surfaces, in order of robustness:
                           the DOM.
   3. AppSync GraphQL     — page-level __NEXT_DATA__ carries the anonymous
                           API key; the _app bundle carries the endpoint.
+                          Answered with the WAF challenge since Dec 2026
+                          (#499): graphql() raises GraphQLBlocked, and the
+                          tools fall back to page JSON where a page has it.
   4. Scraped HTML        — list_shelves only, and explicitly best-effort:
                           shelf *names* have no structured surface. Don't
                           extend this to anything a surface above covers.
@@ -123,6 +126,24 @@ class WAFChallenge(Exception):
     the body and fail loudly rather than letting downstream parsers choke on
     the challenge markup.
     """
+
+
+class GraphQLBlocked(WAFChallenge):
+    """Raised when AppSync answers a GraphQL query with the WAF challenge.
+
+    Since Dec 2026 Goodreads answers every GraphQL POST from a client that is
+    not a real browser with the HTTP 202 challenge (#499). The data behind it
+    has no other public route for some tools, so this is the error those
+    tools give. A subclass of WAFChallenge, so code that already catches the
+    challenge still does.
+    """
+
+
+GRAPHQL_BLOCKED_MESSAGE = (
+    "Goodreads now blocks this request: since Dec 2026 its GraphQL backend "
+    "answers clients that are not a real web browser with a browser challenge "
+    "(HTTP 202), and this read-only server does not run a browser (#499)."
+)
 
 
 WAF_MARKERS = ("awsWafCookieDomainList", "challenge-container", "AwsWafIntegration")
@@ -593,18 +614,26 @@ class GoodreadsClient:
         retries before giving up. When rediscovery finds the pair that was
         just refused, the refusal is not a rotation: the original error is
         raised without posting the same pair again.
+
+        A WAF challenge in answer to the POST raises GraphQLBlocked (#499).
+        The challenge is intermittent, so nothing is remembered between
+        calls: each call tries GraphQL, and a tool that has a page fallback
+        uses it only when its own call is challenged.
         """
         endpoint, key = self.graphql_config()
         try:
-            resp = self._graphql_post(endpoint, key, query, variables)
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code not in (401, 403):
-                raise
-            refused = (endpoint, key)
-            endpoint, key = self.graphql_config(refused=refused)
-            if (endpoint, key) == refused:
-                raise
-            resp = self._graphql_post(endpoint, key, query, variables)
+            try:
+                resp = self._graphql_post(endpoint, key, query, variables)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in (401, 403):
+                    raise
+                refused = (endpoint, key)
+                endpoint, key = self.graphql_config(refused=refused)
+                if (endpoint, key) == refused:
+                    raise
+                resp = self._graphql_post(endpoint, key, query, variables)
+        except WAFChallenge as e:
+            raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE) from e
         body = resp.json()
         data = body.get("data")
         errors = body.get("errors") or []
