@@ -549,13 +549,16 @@ def _paginated_graphql_edges(
     connection_name: str,
     variables: dict[str, Any],
     limit: int,
+    on_next_page: Callable[[], None] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int | None]:
     """Collect a bounded number of edges from a GraphQL connection.
 
     Returns ``(edges, has_more, total_count)``; every returned edge has a
     ``node``. Null edges and edges whose node is null are skipped and not
     counted. Every supported discovery connection uses Goodreads' standard
-    PaginationInput and PageInfo shapes.
+    PaginationInput and PageInfo shapes. ``on_next_page`` is called for each
+    page that names a next one, so a caller keeps that fact if a later request
+    raises.
     """
     want = _validate_discovery_limit(limit)
     if want == 0:
@@ -581,6 +584,8 @@ def _paginated_graphql_edges(
     for connection, next_token in _walk_connection(fetch_page, _MAX_DISCOVERY_PAGES):
         if total_count is None:
             total_count = connection.get("totalCount")
+        if next_token and on_next_page:
+            on_next_page()
 
         raw_edges = connection.get("edges") or []
         page_edges = [e for e in raw_edges if e and e.get("node")]
@@ -1092,12 +1097,20 @@ def similar_books(book_id: str, limit: int = 10) -> dict[str, Any]:
         # The book page still gives the work id the similar page is keyed
         # on (#499).
         ids = _book_ids_from_page(book_id)
+    more_pages: list[bool] = []
     try:
         edges, has_more, _ = _paginated_graphql_edges(
-            _Q_SIMILAR, "getSimilarBooks", {"id": ids["book_kca"]}, limit
+            _Q_SIMILAR,
+            "getSimilarBooks",
+            {"id": ids["book_kca"]},
+            limit,
+            on_next_page=lambda: more_pages.append(True),
         )
     except GraphQLBlocked:
         books, has_more = _similar_page_books(ids, limit)
+        # A later page was challenged: GraphQL had already said there are
+        # more books than the ones it sent.
+        has_more = has_more or bool(more_pages)
         blocked = True
     else:
         books = [_book_summary(e["node"]) for e in edges]
@@ -1130,8 +1143,8 @@ def _similar_page_books(
     components carry each book's props. The first holds the book the page is
     about, so any entry of the requested work is left out; the rest are the
     recommendations, the top few first. The page does not say how many the
-    recommendation graph holds, so `has_more` is true only when books were
-    left unread. A book with no work id raises the block; a page with no
+    recommendation graph holds, so `has_more` here is true only when books
+    were left unread. A book with no work id raises the block; a page with no
     list raises ValueError, which must not read as "no similar books".
     """
     work_id = ids.get("work_legacy_id")

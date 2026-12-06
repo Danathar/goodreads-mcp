@@ -748,6 +748,42 @@ def test_similar_books_falls_back_when_only_the_similar_post_is_challenged(
     assert sent == [("GET", "/book/similar/2792775")]
 
 
+def test_similar_books_keeps_has_more_when_a_later_page_is_challenged(
+    blocked, monkeypatch
+):
+    """The first GraphQL page said there are more, so the page fallback must
+    not report that there are none."""
+    _, pages, _ = blocked
+    pages["/book/similar/2792775"] = _SIMILAR_PAGE
+    cursors: list[str | None] = []
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return {
+                "getBookByLegacyId": {
+                    "legacyId": 1,
+                    "title": "A Book",
+                    "work": {"id": "kca://work/1", "legacyId": 2792775},
+                }
+            }
+        cursors.append(variables["pagination"].get("after"))
+        if cursors[-1]:
+            raise GraphQLBlocked("blocked")
+        return {
+            "getSimilarBooks": {
+                "pageInfo": {"hasNextPage": True, "nextPageToken": "2"},
+                "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
+            }
+        }
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.similar_books("1", limit=100)
+    assert cursors == [None, "2"]
+    assert res["returned"] == 20
+    assert res["has_more"] is True
+    assert "#499" in res["note"]
+
+
 def test_the_book_ids_query_asks_for_the_work_legacy_id():
     """The similar page is keyed on the work's legacy id; a lookup that
     answered must carry it too."""
