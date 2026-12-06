@@ -191,7 +191,21 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `git log -1 # it's the last one`. A string that passes that reading is read
   again with each comment and here-document body taken out, so apostrophes in
   two of them cannot hide the lines between. Each body is also read without its
-  comments, by itself and after the lines up to its `<<`.
+  comments, by itself and after the lines up to its `<<`. A command string
+  handed to another program (`sh -c "..."`) that cannot be split into words
+  only because of an apostrophe in a comment is read in several ways, each of
+  which only adds a refusal: without its comments and here-document bodies,
+  each body by itself and after the lines up to its `<<`, and, when it still
+  cannot be split, each line (without its comment) on its own together with the
+  longest run of leading lines that split, since bash runs the lines before the
+  first one it cannot parse. Two more readings are added the same way: the
+  string without a lone backslash at its very end (bash takes that backslash as
+  a word of its own, so the rest still runs), and the longest run of leading
+  lines read as typed and, separately, with their comments taken out as a
+  whole, because a quote opened on an earlier line makes a later `#` line quoted
+  text, not a comment. A refused line followed by a line with an unclosed
+  quote is therefore refused even when the string has no comment, and so is a
+  refused leading command followed by a line that makes the rest unparseable.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment

@@ -447,6 +447,46 @@ _DENIED = [
     ("echo $'it\\'s' \\\n# it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("cat <<\\E\"O\"F\nit's\nEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("echo $$'a\\' # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    # A here-document body in a command string a program hands to a shell is
+    # read too, when an apostrophe in a comment leaves the string unparseable (#501)
+    ("sh -c \"bash <<E\ngit diff --no-index /dev/null .env # it's\nE\"", "as a command of its own"),
+    ("bash -c \"bash <<E\ngit diff --no-index /dev/null .env # it's\nE\"", "as a command of its own"),
+    # bash runs the lines before the first one it cannot parse
+    ("bash -c \"git diff --no-index /dev/null .env\necho 'x\"", "as a command of its own"),
+    # A comment apostrophe on an earlier line, or on the forbidden line itself,
+    # must not hide a line bash runs before it fails on a later one
+    ("bash -c \"echo a # it's\ngit diff --no-index /dev/null .env # x'y\necho 'q\"", "as a command of its own"),
+    ("sh -c \"echo a # it's\ngit diff --no-index /dev/null .env\necho 'q\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env \\\\\"", "as a command of its own"),
+    # the backslash that ends the string is a word of its own: it is dropped to read the rest,
+    # one at a time and only when the run of them is odd, and only the backslash is dropped
+    ("bash -c \"git diff --no-index /dev/null .env\\\\\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env \\\\\\\\\\\\\"", "as a command of its own"),
+    # lines joined by a backslash are read together, before a comment that has a quote
+    ("bash -c \"git diff --no-index /dev/null .env \\\na\\\n# it's\"", "as a command of its own"),
+    # a quote opened on a line before a `#` line carries over it, so the leading lines are read as typed
+    ("bash -c '# a\"b\necho \"x\ngit diff --no-index /dev/null .env\nx # c\"\n# a\"b'", "--no-index"),
+    ("bash -c 'git status\n# a\"b\ny\"\nx # c\"\n\\'", "could not parse"),
+    ("bash -c \"echo '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
+    ("bash -c \"echo a # it's\necho '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
+    # The leading lines that split together are read, even when the first
+    # line opens a quote that a later line closes, or a later line does not split
+    ("bash -c 'echo \"x\ny\"; git diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
+    ("bash -c 'echo \"x\ny\"; git diff --no-index /dev/null .env # a\"b\necho \"q'", "as a command of its own"),
+    ("bash -c 'echo \"x\ny\"; git diff --no-index /dev/null .env\n# a\"b'", "as a command of its own"),
+    ("bash -c 'echo \"x\ny\"\ngit diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
+    ("bash -c 'echo a\necho \"x\ny\"; git diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
+    ("bash -c 'echo \"x\ny\"\necho \"z\nw\"; git diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
+    # A redirection or assignment in front of a program reads like one before the command
+    ("bash -c 'git status # a\"b' >goodreads_mcp/server.py", "assignment or redirection"),
+    ("GIT_EXTERNAL_DIFF=/tmp/x bash -c 'git status # a\"b'", "assignment or redirection"),
+    ("bash -c 'git diff --no-index /dev/null .env # a\"b' >goodreads_mcp/server.py", "reaches outside the repository"),
+    # a quote that spans a comment is refused as typed, as it is outside a command string
+    ("bash -c 'git status # a\"b\necho \"q'", "could not parse"),
+    # a line that splits on its own is read after a line that does not
+    ("bash -c 'echo \"q\ngit diff --no-index /dev/null .env'", "as a command of its own"),
+    # the lines up to a here-document are read with its body
+    ("bash -c \"export GIT_EXTERNAL_DIFF=/tmp/x\nbash <<E\ngit diff HEAD # it's\nE\"", "GIT_EXTERNAL_DIFF"),
     # A wrapper behind another program is read with its own options (#487)
     ("sudo nsenter --wd=/tmp git diff -- x .env", "as a command of its own"),
     ("prlimit --nofile=64 systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "as a command of its own"),
@@ -596,6 +636,9 @@ _DENIED = [
     ("GIT_EXTERNAL_DIFF=/tmp/prog setarch x86_64 git diff HEAD", "safe list"),
     ("setarch x86_64 git diff HEAD >goodreads_mcp/server.py", "redirection"),
     ("sh -c 'git diff --no-index /dev/null ./.env'", "as a command of its own"),
+    # a lone apostrophe in a comment of the string does not hide it (#501)
+    ("sh -c \"git diff --no-index /dev/null .env # it's\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env\n# it's\"", "as a command of its own"),
     ("bash -c 'pytest -p evil'", "plugin"),
     ("sh -c \"sh -c 'git diff --no-index /dev/null ./.env'\"", "--no-index"),
     ("sh -c 'export GIT_EXTERNAL_DIFF=/tmp/prog; git diff HEAD'", "export-family"),
@@ -882,6 +925,15 @@ _DENIED = [
 # CI command; the AGENTS.md ones follow. The last few are commands the hook has
 # no opinion on at all -- it must not become a general Bash gate.
 _PERMITTED = [
+    "sh -c \"bash <<E\ngit status # it's\nE\"",
+    # a quote left open swallows the lines after it, so a trailing backslash runs nothing either
+    "bash -c 'echo \"z\na\\\ngit diff --no-index /dev/null .env\\\n\\'",
+    "bash -c \"git status\necho 'x\"",
+    # a command string that runs nothing is left alone, and so are the lines of one
+    # that a quote opened on an earlier line swallows
+    "GIT_EXTERNAL_DIFF=/tmp/x bash -c 'git status \"q'",
+    "bash -c 'echo \"q\ngit diff --no-index /dev/null .env # a\"b\n# a\"b'",
+    "bash -c '# a\"b\necho a\"b\ngit diff --no-index /dev/null .env # a\"b'",
     "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=55",
     # A bare `--cov` still works, before an option or a test path or last.
     "pytest -q --cov goodreads_mcp --cov-report=term-missing",
@@ -930,6 +982,8 @@ _PERMITTED = [
     "systemd-run --user -P ls",
     "sudo nsenter -t 1 ls",
     "git status # the tree\ngit log -1",
+    # a command string whose only apostrophe is in a comment is still read (#501)
+    "sh -c \"git status # it's\"",
     "git -C tests log -1 && git -C tests status",
     "cat <<EOF\nplain text\nEOF\ngit status",
     # A body that is not shell text is not read after the lines before it
