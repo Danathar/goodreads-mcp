@@ -457,6 +457,9 @@ _DENIED = [
     # must not hide a line bash runs before it fails on a later one
     ("bash -c \"echo a # it's\ngit diff --no-index /dev/null .env # x'y\necho 'q\"", "as a command of its own"),
     ("sh -c \"echo a # it's\ngit diff --no-index /dev/null .env\necho 'q\"", "as a command of its own"),
+    ("bash -c \"git diff --no-index /dev/null .env \\\\\"", "as a command of its own"),
+    ("bash -c \"echo '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
+    ("bash -c \"echo a # it's\necho '\n# x' ; git diff --no-index /dev/null .env\necho \\\"q\"", "as a command of its own"),
     # The leading lines that split together are read, even when the first
     # line opens a quote that a later line closes, or a later line does not split
     ("bash -c 'echo \"x\ny\"; git diff --no-index /dev/null .env\necho \"q'", "as a command of its own"),
