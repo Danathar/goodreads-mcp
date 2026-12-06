@@ -447,6 +447,12 @@ _DENIED = [
     ("echo $'it\\'s' \\\n# it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("cat <<\\E\"O\"F\nit's\nEOF\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
     ("echo $$'a\\' # it's\ngit diff --no-index /dev/null .env\n# it's", "comments and here-document"),
+    # A here-document body in a command string a program hands to a shell is
+    # read too, when an apostrophe in a comment leaves the string unparseable (#501)
+    ("sh -c \"bash <<E\ngit diff --no-index /dev/null .env # it's\nE\"", "as a command of its own"),
+    ("bash -c \"bash <<E\ngit diff --no-index /dev/null .env # it's\nE\"", "as a command of its own"),
+    # bash runs the lines before the first one it cannot parse
+    ("bash -c \"git diff --no-index /dev/null .env\necho 'x\"", "as a command of its own"),
     # A wrapper behind another program is read with its own options (#487)
     ("sudo nsenter --wd=/tmp git diff -- x .env", "as a command of its own"),
     ("prlimit --nofile=64 systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519", "as a command of its own"),
@@ -885,6 +891,8 @@ _DENIED = [
 # CI command; the AGENTS.md ones follow. The last few are commands the hook has
 # no opinion on at all -- it must not become a general Bash gate.
 _PERMITTED = [
+    "sh -c \"bash <<E\ngit status # it's\nE\"",
+    "bash -c \"git status\necho 'x\"",
     "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=55",
     # A bare `--cov` still works, before an option or a test path or last.
     "pytest -q --cov goodreads_mcp --cov-report=term-missing",
