@@ -47,3 +47,9 @@ packages = ["goodreads_mcp"]
 # Keep agent configuration, CI, docs and tests out of the published sdist.
 [tool.hatch.build.targets.sdist]
 include = ["/goodreads_mcp", "/README.md", "/LICENSE", "/LICENSE.MIT", "/pyproject.toml"]
+
+# Measure branch outcomes as well as lines, so every coverage run (CI's
+# included) reports a decision tests only ever take one way, and
+# scripts/check_branch_coverage.py has the data it checks.
+[tool.coverage.run]
+branch = true

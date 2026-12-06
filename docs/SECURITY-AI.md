@@ -184,11 +184,14 @@ has no entry, or an entry loses a word declared for it. It does not prove an
 entry true. In the list, a guarded command is `pytest`, `git status`,
 `git diff` or `git log`.
 
-- **comment**: the guard reads no comment character, so it reads the text of a
-  trailing comment as more of the command. A lone apostrophe there opens a
-  quote that never closes, and a string that names `git` or `pytest` and cannot
-  be split into words is refused, even the harmless
-  `git log -1 # it's the last one`.
+- **comment**: the guard's first reading has no comment character, so it reads
+  the text of a trailing comment as more of the command. A lone apostrophe there
+  opens a quote that never closes, and a string that names `git` or `pytest` and
+  cannot be split into words is refused, even the harmless
+  `git log -1 # it's the last one`. A string that passes that reading is read
+  again with each comment and here-document body taken out, so apostrophes in
+  two of them cannot hide the lines between. Each body is also read without its
+  comments, by itself and after the lines up to its `<<`.
 - **compound command**: a compound command line is split at `;`, `&&`, `||`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment
@@ -214,17 +217,29 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
 - **directory change**: paths are checked against the checkout. After a `cd` or
   `pushd` that may leave it, or any `popd`, a later command that names `git` or
   `pytest` is refused. A bare `cd`, `cd -`, `~`, a variable or a glob counts as
-  leaving; `cd tests` does not, unless `CDPATH` is set. `git -C` with a
-  directory outside the checkout is refused, and so is `env -C` in front of a
-  guarded command.
+  leaving; `cd tests` on its own does not, unless `CDPATH` is set. `git -C`
+  with a directory outside the checkout is refused, and so is `env -C` in front
+  of a guarded command, also behind another program such as `prlimit`. Any
+  earlier command may have made a link (`ln -s / t && cd t`), unless it is
+  `cd`, `pushd`, `popd`, `eval` (its string is read by the same rule), `unset`,
+  a bare assignment, or `git status`, `git diff` or `git log`, with or without
+  `-C`. After any other command, `true` included, every `cd`, `pushd` or
+  `git -C` counts as leaving unless it names the project root as an absolute
+  path, so `true; cd tests; git log -1` is refused, and so is an absolute path
+  to a directory inside the checkout. `systemd-run`, `bwrap`, `nsenter` and
+  `flatpak-spawn` start their command in a directory of their own and are
+  refused like `unshare`.
 - **environment**: an assignment that changes what a guarded command runs, such
   as `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`, is refused, and so is the
   same name exported earlier in the string.
 - **here-document**: a here-document is a redirection, so one on a guarded
   command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
-  guard does not read the body as a body, so harmless text there can be
+  first reading treats the body as command text, so harmless text there can be
   refused: a line that spells a refused command, or an apostrophe that leaves a
-  quote unclosed in a string that names `git` or `pytest`.
+  quote unclosed in a string that names `git` or `pytest`. A later reading
+  takes each body out, and another reads each body by itself with its comments
+  taken out, since a shell may run it as a script. Those two can only add a
+  refusal.
 - **name spelling**: a command name the shell builds does not get past. `$'...'`
   escapes are decoded. A glob in a path (`/usr/bin/g?t`), or an `extglob`
   pattern in one (`/usr/bin/g@(i)t`), that can match `git` or `pytest` is
@@ -259,8 +274,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `nohup`, `nice`, `timeout`, `stdbuf`, `xargs` or a path to `noglob` is
   refused in front of a guarded command, whatever its options. A bare `noglob`
   is stepped over and the command after it checked. `flock`, `watch`,
-  `taskset`, `chrt`, `unshare`, `ionice` and `find` are refused when the words
-  after them name `git` or `pytest`.
+  `taskset`, `chrt`, `unshare`, `ionice`, `find`, `systemd-run`, `bwrap`,
+  `nsenter` and `flatpak-spawn` are refused when the words after them name
+  `git` or `pytest`.
 - **write through git**: `--output=<path>` and `--output-file` make `git diff`
   or `git log` write a file, so both are refused
   (`git log -p --output=.env -1`).

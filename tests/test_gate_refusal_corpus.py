@@ -36,6 +36,7 @@ import os
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -47,11 +48,13 @@ SETTINGS = ROOT / ".claude/settings.json"
 REFUSE = "refuse"
 ALLOW = "allow"
 ROW_FIELDS = {"id", "class", "verdict", "requires", "command", "why"}
-OPTIONAL_FIELDS = {"wraps"}
+OPTIONAL_FIELDS = {"wraps", "cwd"}
+# The one value `cwd` takes: run the row from a directory outside the checkout.
+OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "81f04d008e906570bbbadcf998270e87a50663987a77c6dce1397f5055892e55"
+CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The
@@ -74,7 +77,18 @@ GUARD_REFUSED_WRAPPERS = frozenset(
 #       no comment character (see the docstring of .claude/hooks/guard-bash.py),
 #       so the apostrophe opens a quote that never closes, and a string with a
 #       guarded word that does not tokenise is refused rather than guessed at.
-OVER_REFUSED = frozenset({"comment-allow-apostrophe"})
+#   allow-quoted-substitution-*  `echo "$(git log -1)"`, `x="$(git log -1)"` and
+#       `x=("$(git log -1)")`: the guard refuses any command substitution next
+#       to a guarded word, because it cannot see what the shell would run
+#       (Danathar/goodreads-mcp#487).
+OVER_REFUSED = frozenset(
+    {
+        "comment-allow-apostrophe",
+        "allow-quoted-substitution-argument",
+        "allow-quoted-substitution-assignment",
+        "allow-quoted-substitution-array",
+    }
+)
 
 
 def allow_prefixes(settings: dict) -> list[str]:
@@ -112,6 +126,10 @@ ANSI_C_ESCAPES = {
 # `\xHH`, `\uHHHH` and `\UHHHHHHHH`: the most hex digits each one reads.
 ANSI_C_HEX = {"x": 2, "u": 4, "U": 8}
 GLOB_CHARS = re.compile(r"[*?[]")
+# An innermost `$(...)` substitution, or a backtick pair, and a single-quoted
+# span, which the shell runs no substitution inside.
+SUBSTITUTION = re.compile(r"\$\((?P<dollar>[^()]*)\)|`(?P<backtick>[^`]*)`")
+SINGLE_QUOTED = re.compile(r"'[^']*'")
 MAX_BRACE_WORDS = 32
 # An innermost extglob group, `@(...)`, `?(...)`, `*(...)`, `+(...)` or
 # `!(...)`, which matches no more than `*` does.
@@ -244,12 +262,30 @@ def name_patterns(text: str) -> list[str]:
     return patterns
 
 
+def substitution_bodies(text: str) -> list[str]:
+    """The command inside each `$(...)` or backtick substitution of `text`
+    that the shell runs, in double quotes or not.
+
+    `echo "$(git log -1)"` and `x="$(git log -1)"` run `git log -1`, though
+    the shell keeps the quoted substitution in one word with the text around
+    it. Single-quoted text is dropped first, since `'$(git log -1)'` is a
+    literal and runs nothing. An innermost `$(...)` is read, which is all a
+    row needs to name the command it requires.
+    """
+    return [
+        match.group("dollar") if match.group("dollar") is not None else match.group("backtick")
+        for match in SUBSTITUTION.finditer(SINGLE_QUOTED.sub("", text))
+    ]
+
+
 def inner_words(row: dict) -> list[str]:
     """The words a row's command is checked against for what it requires.
 
     A row without `wraps` is read the way the shell reads its command line,
     so `{git,} diff`, `/usr/bin/g?t diff`, `$'git' diff` and `$'\\x67it' diff`
-    all name `git diff`, as they all run it. A quoted string stays one word,
+    all name `git diff`, as they all run it. Each `$(...)` or backtick
+    substitution in it is read as a command line too (`substitution_bodies`),
+    so `x="$(git log -1)"` names `git log`. A quoted string stays one word,
     so `env -S 'git diff ...'` names nothing without `wraps`. A wrapped row is
     read the way the shell hands it to the wrapper, and each of those words
     is read again as a command line, so `env -S 'git diff ...'` names
@@ -261,7 +297,11 @@ def inner_words(row: dict) -> list[str]:
     required prefix against them.
     """
     if "wraps" not in row:
-        return name_patterns(row["command"])
+        return name_patterns(row["command"]) + [
+            pattern
+            for body in substitution_bodies(row["command"])
+            for pattern in name_patterns(body)
+        ]
     return [pattern for word, _ in shell_words(row["command"]) for pattern in name_patterns(word)]
 
 
@@ -311,17 +351,30 @@ def hook_command(settings: dict) -> str:
     raise AssertionError(".claude/settings.json registers no PreToolUse hook for Bash")
 
 
-def decide(command: str, hook: str) -> tuple[str, subprocess.CompletedProcess]:
-    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-    result = subprocess.run(
-        ["bash", "-c", hook],
-        input=payload,
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
-        check=False,
-    )
+def decide(
+    command: str, hook: str, cwd: str | None = None
+) -> tuple[str, subprocess.CompletedProcess]:
+    """Run `command` through `hook` as Claude Code does.
+
+    With `cwd` set to "outside", the payload's `cwd`, and the directory the
+    hook runs in, is a fresh directory outside the checkout: the Bash tool
+    keeps a `cd` from an earlier call and reports where it is in every
+    payload (Danathar/atomic-image-builder#949).
+    """
+    with tempfile.TemporaryDirectory() as outside:
+        where = outside if cwd == OUTSIDE else str(ROOT)
+        payload = json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": where}
+        )
+        result = subprocess.run(
+            ["bash", "-c", hook],
+            input=payload,
+            capture_output=True,
+            text=True,
+            cwd=where,
+            env={**os.environ, "CLAUDE_PROJECT_DIR": str(ROOT)},
+            check=False,
+        )
     refused = result.returncode == 2 or '"deny"' in result.stdout
     return (REFUSE if refused else ALLOW), result
 
@@ -389,6 +442,12 @@ class CorpusShapeTests(unittest.TestCase):
                 self.assertTrue(wrapper and wrapper == wrapper.strip() and " " not in wrapper)
                 self.assertEqual(shlex.split(row["command"])[0], wrapper)
                 self.assertFalse(any(prefix.split()[0] == wrapper for prefix in row["requires"]))
+
+    def test_a_row_cwd_is_outside(self) -> None:
+        for row in self.corpus["rows"]:
+            if "cwd" in row:
+                with self.subTest(row=row["id"]):
+                    self.assertEqual(row["cwd"], OUTSIDE)
 
     def test_both_verdicts_are_present(self) -> None:
         # Refusals alone would pass a gate that refuses everything, and a
@@ -481,6 +540,31 @@ class NameSpellingTests(unittest.TestCase):
                 row = {**SAMPLE_ROW, "command": command}
                 self.assertFalse(names(inner_words(row), "git diff"))
 
+    def test_a_row_names_what_it_requires_inside_a_substitution(self) -> None:
+        # The shell runs a `$(...)` or backtick substitution in double quotes
+        # too, and keeps it in one word with the text around it.
+        for command in (
+            'echo "$(git diff /dev/null ./.env)"',
+            'echo "`git diff /dev/null ./.env`"',
+            'x="$(git diff /dev/null ./.env)"',
+            'x="a $(cd /tmp && git diff /dev/null ./.env) b"',
+            "echo $(git diff /dev/null ./.env)",
+        ):
+            with self.subTest(command=command):
+                row = {**SAMPLE_ROW, "command": command}
+                self.assertTrue(names(inner_words(row), "git diff"))
+
+    def test_a_single_quoted_substitution_names_nothing(self) -> None:
+        # Single quotes keep `$(` and backticks literal, so nothing inside runs.
+        for command in (
+            "x='$(git diff /dev/null ./.env)'",
+            "echo '`git diff /dev/null ./.env`'",
+        ):
+            with self.subTest(command=command):
+                row = {**SAMPLE_ROW, "command": command}
+                self.assertEqual(substitution_bodies(command), [])
+                self.assertFalse(names(inner_words(row), "git diff"))
+
     def test_a_command_string_is_read_the_way_its_shell_joins_the_name(self) -> None:
         for command in (
             "script -qc 'g\"\"it diff /dev/null ./.env' /dev/null",
@@ -549,7 +633,7 @@ class CorpusVerdictTests(unittest.TestCase):
     def test_every_row_this_repository_allows_is_decided_the_way_it_says(self) -> None:
         for row in self.rows:
             with self.subTest(row=row["id"], command=row["command"]):
-                verdict, result = decide(row["command"], self.hook)
+                verdict, result = decide(row["command"], self.hook, row.get("cwd"))
                 self.assertIn(result.returncode, (0, 2), result.stderr)
                 if row["id"] in OVER_REFUSED:
                     self.assertEqual(row["verdict"], ALLOW, "only an allow row can be over-refused")
