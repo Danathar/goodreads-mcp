@@ -24,26 +24,30 @@ AGENTS.md and leave it out of here.
 
 ---
 
-## 2026-12-06 - GraphQL browser challenge (#499), first slice
+## 2026-12-06 - GraphQL browser challenge (#499), series slice (#505, PR #512)
 
-**Done (PR open):** `graphql()` raises `GraphQLBlocked` (a `WAFChallenge`)
+**Done (PRs open):** `graphql()` raises `GraphQLBlocked` (a `WAFChallenge`)
 when AppSync answers with the challenge, and keeps no block window (the
-challenge is intermittent; each call tries GraphQL). Fallbacks to page `__NEXT_DATA__`:
-`get_reviews` with no filter, sort or search reads the 30 reviews the `.xml`
-book page embeds; `popular_books` reads the ~15 entries the chart page
-embeds; `series_books` reads the book page to tell a standalone book. Both
-fallbacks add a `note`. Tests: `tests/test_graphql_blocked.py`.
+challenge is intermittent; each call tries GraphQL). Fallbacks to page
+`__NEXT_DATA__` or React props, each adding a `note`: `get_reviews` with no
+filter, sort or search reads the 30 reviews the `.xml` book page embeds;
+`popular_books` reads the ~15 entries the chart page embeds; `series_books`
+reads the `.xml` book page for the book ids and the series link, then the
+`/series/{id}` page's `SeriesList` and `FullPagePaginationControls` React
+props (`GoodreadsClient.parse_react_props`). `series_books` `is_primary` is
+null in that fallback (the page does not say). Tests:
+`tests/test_graphql_blocked.py`.
 
-**In flight:** that PR. Live proof waits for the next nightly.
+**In flight:** PRs #499 slice and #512. Live proof waits for the next nightly.
 
 **Blocked on:** nothing for the next slices.
 
 **Watch:**
-- These Rails HTML pages answered 200 with no challenge on 2026-12-06 and
-  are the candidates for the remaining tools: `/book/similar/{work_id}`,
-  `/author/list/{author_id}`, `/series/{series_id}`, `/work/editions/{work_id}`,
-  `/list/book/{work_id}`. The `.xml` book page gives the work and author
-  legacy ids and the series URL.
+- Still blocked, with these Rails HTML pages (200, no challenge on
+  2026-12-06) as candidates: `similar_books` (`/book/similar/{work_id}`),
+  `author_books` (`/author/list/{author_id}`), `get_editions`
+  (`/work/editions/{work_id}`), `book_lists` (`/list/book/{work_id}`). The
+  `.xml` book page gives the work and author legacy ids and the series URL.
 - Filtered, sorted, searched or paged reviews have no route found.
 - The live tests for those tools and `test_graphql_config_resolves_live`
   stay red until then.

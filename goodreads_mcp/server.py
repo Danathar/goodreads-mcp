@@ -37,7 +37,6 @@ import functools
 import html as html_mod
 import importlib.metadata
 import inspect
-import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterator
@@ -1215,6 +1214,7 @@ _SERIES_BLOCKED_NOTE = (
     "is null: the page does not say which entries are main-sequence works."
 )
 
+
 def _series_page_books(
     series: dict[str, Any], limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -1246,7 +1246,7 @@ def _series_page_books(
                 continue
             header = headers[i] if i < len(headers) else None
             placement = (
-                header.removeprefix("Book ").strip() or None
+                (header.removeprefix("Book ").strip() or None)
                 if isinstance(header, str)
                 else None
             )
