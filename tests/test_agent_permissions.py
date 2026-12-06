@@ -1501,6 +1501,8 @@ def test_comments_are_taken_out_where_bash_reads_them(guard, command, uncommente
         ("E", ("E", False, 1)),
         (" E x", ("E", False, 2)),
         ("'E' x", ("E", False, 3)),
+        # A space inside the quotes is part of the delimiter.
+        ("'E F' x", ("E F", False, 5)),
     ],
 )
 def test_a_here_document_delimiter_is_read_as_one_word(guard, text, read):
