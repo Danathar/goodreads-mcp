@@ -979,7 +979,7 @@ def get_reviews(
     # getReviews answers hasNextPage with null on every page and marks its
     # last page with an empty cursor, so the cursor alone says more follow.
     walk = _walk_connection(fetch_page, _MAX_REVIEW_PAGES, cursor_only=True)
-    pages_read = 0
+    any_page_read = False
     cut_short = False
 
     def pages() -> Iterator[tuple[dict[str, Any], str | None]]:
@@ -989,12 +989,12 @@ def get_reviews(
         try:
             yield from walk
         except GraphQLBlocked:
-            if not pages_read:
+            if not any_page_read:
                 raise
             cut_short = True
 
     for conn, next_token in pages() if want else ():
-        pages_read += 1
+        any_page_read = True
         if total is None:
             total = conn.get("totalCount")
         # Null edges and null reviews are skipped: they are not reviews, so
@@ -1047,10 +1047,10 @@ def get_reviews(
 
 
 _REVIEWS_BLOCKED_NOTE = (
-    "Goodreads now blocks the review backend for this server (#499), so only "
-    "the first page of reviews is available (from the book page when the "
-    "first page itself is blocked), in Goodreads' default order. Star "
-    "filters, sort, language, search and further pages are not available "
+    "Goodreads now blocks the review backend for this server (#499), so "
+    "reviews may be limited to the first page (read from the book page when "
+    "the first page itself is blocked), in Goodreads' default order. Star "
+    "filters, sort, language, search and further pages may be unavailable "
     "until Goodreads lifts the block."
 )
 
@@ -1371,9 +1371,9 @@ def popular_books(
 
 
 _CHART_BLOCKED_NOTE = (
-    "Goodreads now blocks the chart backend for this server (#499), so only "
-    "the entries the chart page itself shows are available until Goodreads "
-    "lifts the block."
+    "Goodreads now blocks the chart backend for this server (#499), so the "
+    "list may be limited to the entries the chart page itself shows until "
+    "Goodreads lifts the block."
 )
 
 
