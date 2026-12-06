@@ -913,90 +913,24 @@ def get_reviews(
     if search and search.strip():
         narrowing["searchText"] = search.strip()
 
+    # The reviews connection the `.xml` book page embeds, set only when
+    # Goodreads blocks GraphQL (#499).
+    page_reviews: dict[str, Any] | None = None
     try:
-        return _graphql_reviews(book_id, want, narrowing, exclude_spoilers)
+        book = _book_by_legacy_id(_Q_BOOK_BY_LEGACY, book_id)
     except GraphQLBlocked:
         # The book page carries the first page of reviews in the default
         # order, unfiltered. A filter, sort or search has no such page.
         if narrowing:
             raise
-        return _book_page_reviews(book_id, want, exclude_spoilers)
-
-
-def _review_entry(rev: dict[str, Any]) -> dict[str, Any]:
-    """One review as get_reviews returns it, from a Review object."""
-    creator = rev.get("creator") or {}
-    return {
-        "reviewer": creator.get("name"),
-        "rating": rev.get("rating"),
-        "text": _clean_text(rev.get("text")),
-        "likes": rev.get("likeCount"),
-        "comments": rev.get("commentCount"),
-        "date": _ms_to_iso(rev.get("createdAt")),
-        "spoiler": bool(rev.get("spoilerStatus")),
-        "url": (rev.get("shelving") or {}).get("webUrl"),
-        "reviewer_url": creator.get("webUrl"),
-    }
-
-
-def _book_page_reviews(
-    book_id: str, want: int, exclude_spoilers: bool
-) -> dict[str, Any]:
-    """get_reviews from the reviews the `.xml` book page embeds, for when
-    Goodreads blocks GraphQL (#499): its first page, in the default order."""
-    apollo = _fetch_book_apollo(book_id)
-    book = _find_book(apollo, book_id)
-    root = apollo.get("ROOT_QUERY")
-    conn = next(
-        (
-            value
-            for key, value in (root.items() if isinstance(root, dict) else ())
-            if key.split("(")[0] == "getReviews"
-        ),
-        None,
-    )
-    conn = _resolve_refs(apollo, conn) or {}
-    edges = [e for e in (conn.get("edges") or []) if e and e.get("node")]
-    reviews: list[dict[str, Any]] = []
-    unread = 0
-    for index, edge in enumerate(edges if want else ()):
-        entry = _review_entry(edge["node"])
-        if exclude_spoilers and entry["spoiler"]:
-            continue
-        reviews.append(entry)
-        if len(reviews) >= want:
-            unread = len(edges) - index - 1
-            break
-    next_token = (conn.get("pageInfo") or {}).get("nextPageToken")
-    return {
-        "book_id": _book_id(book.get("legacyId")),
-        "title": book.get("titleComplete") or book.get("title"),
-        "total_text_reviews": conn.get("totalCount"),
-        "returned": len(reviews),
-        "has_more": bool(unread or next_token),
-        "reviews": reviews,
-        "note": (
-            "Goodreads now blocks the review backend for this server (#499), "
-            "so these come from the first page of reviews on the book page, "
-            f"in Goodreads' default order ({len(edges)} reviews). Star "
-            "filters, sort, language, search and further pages are not "
-            "available until Goodreads lifts the block."
-        ),
-    }
-
-
-def _graphql_reviews(
-    book_id: str,
-    want: int,
-    narrowing: dict[str, Any],
-    exclude_spoilers: bool,
-) -> dict[str, Any]:
-    """get_reviews through the GraphQL backend, with `narrowing` (star,
-    sort, language and search filters) sent as the site sends them."""
-    book = _book_by_legacy_id(_Q_BOOK_BY_LEGACY, book_id)
-    work_id = (book.get("work") or {}).get("id")
-    if not work_id:
-        raise ValueError(f"Could not resolve work id for book {book_id!r}.")
+        apollo = _fetch_book_apollo(book_id)
+        book = _find_book(apollo, book_id)
+        page_reviews = _book_page_review_connection(apollo)
+        work_id = None
+    else:
+        work_id = (book.get("work") or {}).get("id")
+        if not work_id:
+            raise ValueError(f"Could not resolve work id for book {book_id!r}.")
 
     filters: dict[str, Any] = {
         "resourceType": "WORK",
@@ -1005,6 +939,8 @@ def _graphql_reviews(
     }
 
     def fetch_page(token: str | None) -> dict[str, Any]:
+        if page_reviews is not None:
+            return page_reviews
         pagination: dict[str, Any] = {"limit": _REVIEW_PAGE_SIZE}
         if token:
             pagination["after"] = token
@@ -1017,7 +953,9 @@ def _graphql_reviews(
     has_more = False
     # getReviews answers hasNextPage with null on every page and marks its
     # last page with an empty cursor, so the cursor alone says more follow.
-    walk = _walk_connection(fetch_page, _MAX_REVIEW_PAGES, cursor_only=True)
+    # The book page has one page of reviews and no route to the next.
+    max_pages = _MAX_REVIEW_PAGES if page_reviews is None else 1
+    walk = _walk_connection(fetch_page, max_pages, cursor_only=True)
     for conn, next_token in walk if want else ():
         if total is None:
             total = conn.get("totalCount")
@@ -1028,10 +966,24 @@ def _graphql_reviews(
         edges = [e for e in raw_edges if e and e.get("node")]
         unread = 0
         for index, edge in enumerate(edges):
-            entry = _review_entry(edge["node"])
-            if exclude_spoilers and entry["spoiler"]:
+            rev = edge["node"]
+            spoiler = bool(rev.get("spoilerStatus"))
+            if exclude_spoilers and spoiler:
                 continue
-            reviews.append(entry)
+            creator = rev.get("creator") or {}
+            reviews.append(
+                {
+                    "reviewer": creator.get("name"),
+                    "rating": rev.get("rating"),
+                    "text": _clean_text(rev.get("text")),
+                    "likes": rev.get("likeCount"),
+                    "comments": rev.get("commentCount"),
+                    "date": _ms_to_iso(rev.get("createdAt")),
+                    "spoiler": spoiler,
+                    "url": (rev.get("shelving") or {}).get("webUrl"),
+                    "reviewer_url": creator.get("webUrl"),
+                }
+            )
             if len(reviews) >= want:
                 unread = len(edges) - index - 1
                 break
@@ -1047,7 +999,32 @@ def _graphql_reviews(
         "returned": len(reviews),
         "has_more": has_more,
         "reviews": reviews,
+        **({"note": _REVIEWS_BLOCKED_NOTE} if page_reviews is not None else {}),
     }
+
+
+_REVIEWS_BLOCKED_NOTE = (
+    "Goodreads now blocks the review backend for this server (#499), so these "
+    "come from the first page of reviews on the book page, in Goodreads' "
+    "default order. Star filters, sort, language, search and further pages "
+    "are not available until Goodreads lifts the block."
+)
+
+
+def _book_page_review_connection(apollo: dict[str, Any]) -> dict[str, Any]:
+    """The reviews connection a `.xml` book page's Apollo state embeds, with
+    its refs resolved, for get_reviews while Goodreads blocks GraphQL (#499).
+    Empty when the page has none."""
+    root = apollo.get("ROOT_QUERY")
+    conn = next(
+        (
+            value
+            for key, value in (root.items() if isinstance(root, dict) else ())
+            if key.split("(")[0] == "getReviews"
+        ),
+        None,
+    )
+    return _resolve_refs(apollo, conn) or {}
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -1332,20 +1309,21 @@ def popular_books(
         # has_more is still true: the page said more follow.
         blocked = True
 
-    result: dict[str, Any] = {
+    return {
         "year": year,
         "month": month,
         "returned": len(entries),
         "has_more": has_more,
         "books": entries,
+        **({"note": _CHART_BLOCKED_NOTE} if blocked else {}),
     }
-    if blocked:
-        result["note"] = (
-            "Goodreads now blocks the chart backend for this server (#499), "
-            "so only the entries the chart page itself shows are available "
-            "until Goodreads lifts the block."
-        )
-    return result
+
+
+_CHART_BLOCKED_NOTE = (
+    "Goodreads now blocks the chart backend for this server (#499), so only "
+    "the entries the chart page itself shows are available until Goodreads "
+    "lifts the block."
+)
 
 
 def _chart_page_top_list(year: int, month: int | None) -> dict[str, Any]:
