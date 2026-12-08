@@ -118,7 +118,7 @@ In rough order of robustness:
    `SimilarBooksList` is the book itself, so it is skipped). `author_books`,
    `get_editions` and `book_lists` have no route yet: as fetched on
    2026-12-08, `/author/list/{id}`, `/work/editions/{work}` and
-   `/list/book/{work}` embed no React props for their books, only markup.
+   `/list/book/{book_id}` embed no React props for their books, only markup.
 5. **Shelf RSS** — `/review/list_rss/{user_id}?shelf=...`, structured XML.
    It was the most robust surface until Oct 2026, when Goodreads began
    answering it with 404 for every user id (#421). `get_shelf` still calls it
