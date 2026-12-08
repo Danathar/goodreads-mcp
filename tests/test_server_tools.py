@@ -29,7 +29,7 @@ def test_paginated_graphql_edges_follows_tokens(monkeypatch):
         return {"connection": pages[len(calls) - 1]}
 
     monkeypatch.setattr(server.gr, "graphql", graphql)
-    edges, has_more, total = server._paginated_graphql_edges(
+    edges, has_more, total, cut_short = server._paginated_graphql_edges(
         "query", "connection", {"id": "book"}, 4
     )
 
@@ -38,6 +38,7 @@ def test_paginated_graphql_edges_follows_tokens(monkeypatch):
     assert calls[1]["pagination"] == {"limit": 20, "after": "page-2"}
     assert has_more is False
     assert total == 4
+    assert cut_short is False
 
 
 def test_paginated_graphql_edges_reports_more_when_limit_reached(monkeypatch):
@@ -50,31 +51,13 @@ def test_paginated_graphql_edges_reports_more_when_limit_reached(monkeypatch):
         }
 
     monkeypatch.setattr(server.gr, "graphql", graphql)
-    edges, has_more, total = server._paginated_graphql_edges(
+    edges, has_more, total, _ = server._paginated_graphql_edges(
         "query", "connection", {}, 1
     )
 
     assert len(edges) == 1
     assert has_more is True
     assert total is None
-
-
-def test_paginated_graphql_edges_does_not_signal_a_next_page_on_the_last_one(monkeypatch):
-    def graphql(query, variables):
-        return {
-            "connection": {
-                "edges": [{"node": {"legacyId": 1}}],
-                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
-            }
-        }
-
-    monkeypatch.setattr(server.gr, "graphql", graphql)
-    signals: list[bool] = []
-    server._paginated_graphql_edges(
-        "query", "connection", {}, 5, on_next_page=lambda: signals.append(True)
-    )
-
-    assert signals == []
 
 
 def test_paginated_graphql_edges_uses_bounded_page_sizes(monkeypatch):
@@ -94,7 +77,7 @@ def test_paginated_graphql_edges_uses_bounded_page_sizes(monkeypatch):
         }
 
     monkeypatch.setattr(server.gr, "graphql", graphql)
-    edges, has_more, _ = server._paginated_graphql_edges("query", "connection", {}, 35)
+    edges, has_more, _, _ = server._paginated_graphql_edges("query", "connection", {}, 35)
 
     assert len(edges) == 35
     assert [call["pagination"]["limit"] for call in calls] == [20, 20]
@@ -136,7 +119,7 @@ def test_paginated_graphql_edges_walks_page_number_cursors(monkeypatch, limit):
         }
 
     monkeypatch.setattr(server.gr, "graphql", graphql)
-    edges, has_more, total = server._paginated_graphql_edges(
+    edges, has_more, total, _ = server._paginated_graphql_edges(
         "query", "connection", {}, limit
     )
 
@@ -214,7 +197,7 @@ def test_series_books_can_select_a_secondary_series(monkeypatch):
 
     def paginate(query, connection_name, variables, limit):
         captured.update(variables)
-        return [], False, None
+        return [], False, None, False
 
     monkeypatch.setattr(server, "_resolve_book_ids", lambda book_id: resolved)
     monkeypatch.setattr(server, "_paginated_graphql_edges", paginate)

@@ -84,7 +84,7 @@ def test_author_books_returns_the_author_url_the_roadmap_points_to(monkeypatch):
             "contributor_url": "https://www.goodreads.com/author/show/1",
         },
     )
-    monkeypatch.setattr(server, "_paginated_graphql_edges", lambda *args: ([], False, 0))
+    monkeypatch.setattr(server, "_paginated_graphql_edges", lambda *args: ([], False, 0, False))
     result = server.author_books("1")
     assert result["author_url"] == "https://www.goodreads.com/author/show/1"
 

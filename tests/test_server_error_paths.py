@@ -129,13 +129,14 @@ def test_fetch_book_apollo_names_a_missing_apollo_state(monkeypatch, next_data):
 def test_paginated_graphql_edges_returns_empty_without_calling_graphql(monkeypatch):
     monkeypatch.setattr(server.gr, "graphql", _forbidden_graphql)
 
-    edges, has_more, total = server._paginated_graphql_edges(
+    edges, has_more, total, cut_short = server._paginated_graphql_edges(
         "query", "connection", {"id": "book"}, 0
     )
 
     assert edges == []
     assert has_more is False
     assert total is None
+    assert cut_short is False
 
 
 def test_paginated_graphql_edges_reports_more_when_a_page_overshoots(monkeypatch):
@@ -152,7 +153,7 @@ def test_paginated_graphql_edges_reports_more_when_a_page_overshoots(monkeypatch
     )
     monkeypatch.setattr(server.gr, "graphql", recorder)
 
-    edges, has_more, total = server._paginated_graphql_edges(
+    edges, has_more, total, _ = server._paginated_graphql_edges(
         "query", "connection", {}, 2
     )
 
@@ -182,7 +183,7 @@ def test_paginated_graphql_edges_stops_when_a_page_token_repeats(monkeypatch):
 
     monkeypatch.setattr(server.gr, "graphql", graphql)
 
-    edges, has_more, _ = server._paginated_graphql_edges("query", "connection", {}, 5)
+    edges, has_more, _, _ = server._paginated_graphql_edges("query", "connection", {}, 5)
 
     assert len(calls) == 2, "the repeated cursor must end the loop"
     assert [e["node"]["legacyId"] for e in edges] == [1, 2]

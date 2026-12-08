@@ -182,7 +182,7 @@ def test_the_helper_keeps_the_total_count_of_the_first_page(monkeypatch):
     graphql = _Graphql({"Q": [{"conn": first}, {"conn": _page(edges, None, False)}]})
     monkeypatch.setattr(server.gr, "graphql", graphql)
 
-    found, has_more, total = server._paginated_graphql_edges("Q", "conn", {}, server._MAX_DISCOVERY)
+    found, has_more, total, _ = server._paginated_graphql_edges("Q", "conn", {}, server._MAX_DISCOVERY)
 
     assert (len(found), has_more, total) == (2 * len(edges), True, 3 * len(edges))
 
@@ -212,7 +212,7 @@ def test_a_page_of_nulls_leaves_the_helper_room_for_a_full_walk(monkeypatch):
     pages = _after_a_page_of_nulls(server._DISCOVERY_PAGE_SIZE, server._MAX_DISCOVERY, "conn")
     monkeypatch.setattr(server.gr, "graphql", _Graphql({"Q": pages}))
 
-    found, has_more, _ = server._paginated_graphql_edges("Q", "conn", {}, server._MAX_DISCOVERY)
+    found, has_more, _, _ = server._paginated_graphql_edges("Q", "conn", {}, server._MAX_DISCOVERY)
 
     assert (len(found), has_more) == (server._MAX_DISCOVERY, False)
 
