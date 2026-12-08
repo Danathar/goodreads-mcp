@@ -1060,6 +1060,17 @@ def test_author_books_on_a_page_without_works_raises(blocked):
         server.author_books("1")
 
 
+def test_author_books_on_a_page_with_unreadable_rows_raises(blocked):
+    """Rows whose title link no longer matches are not "no books" either."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = _AUTHOR_PAGE.replace(
+        'class="bookTitle"', 'class="bookTitle extra"'
+    )
+    with pytest.raises(ValueError, match="No works list on the author page"):
+        server.author_books("1")
+
+
 def _author_row(body: str) -> str:
     return f'<tr itemscope itemtype="http://schema.org/Book">{body}</tr>\n'
 

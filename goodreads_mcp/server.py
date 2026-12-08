@@ -1304,8 +1304,6 @@ def _author_page_works(
     path = f"/author/list/{match.group(1)}"
     page = gr.get(path, params={"per_page": want}).text
     rows = _AUTHOR_ROW_RE.findall(page)
-    if not rows:
-        raise ValueError(f"No works list on the author page {path!r}.")
     works: list[dict[str, Any]] = []
     for row in rows:
         link = _AUTHOR_ROW_LINK_RE.search(row)
@@ -1333,6 +1331,9 @@ def _author_page_works(
                 "url": BASE + html_mod.unescape(href),
             }
         )
+    # No rows, or rows with no readable title link: the layout changed.
+    if not works:
+        raise ValueError(f"No works list on the author page {path!r}.")
     total = _AUTHOR_TOTAL_RE.search(page)
     has_more = len(works) > want or bool(_AUTHOR_NEXT_PAGE_RE.search(page))
     return (
