@@ -15,11 +15,23 @@ import pytest
 
 from goodreads_mcp import client as client_mod
 from goodreads_mcp import server
-from goodreads_mcp.client import GoodreadsClient
+from goodreads_mcp.client import GoodreadsClient, GraphQLBlocked
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GOODREADS_LIVE") != "1",
     reason="set GOODREADS_LIVE=1 to run live network smoke tests",
+)
+
+# #499: since Dec 2026 Goodreads challenges GraphQL POSTs, and a few cases have
+# no page route. The owner approved these, and only these, as expected failures:
+# https://github.com/Danathar/goodreads-mcp/issues/499#issuecomment-7523584619
+# Not strict: they run and assert as usual whenever GraphQL answers. `raises`
+# keeps every other failure real. Adding a test here needs an owner decision.
+_NO_ROUTE_WHILE_BLOCKED = pytest.mark.xfail(
+    raises=GraphQLBlocked,
+    strict=False,
+    reason="GraphQL is challenged and this case has no page route: "
+    "https://github.com/Danathar/goodreads-mcp/issues/499",
 )
 
 
@@ -78,6 +90,7 @@ def test_get_book_series_position_live():
     assert book["publication_date"]
 
 
+@_NO_ROUTE_WHILE_BLOCKED
 def test_graphql_config_resolves_live(monkeypatch):
     client = GoodreadsClient()
     endpoint, key = client.graphql_config(force=True)
@@ -110,12 +123,23 @@ def test_get_reviews_live():
     assert all(u.startswith("https://www.goodreads.com/review/show/") for u in urls)
 
 
+@_NO_ROUTE_WHILE_BLOCKED
 def test_get_reviews_paginates_past_30_live():
-    """The whole point of the GraphQL backbone: more than one page."""
+    """The whole point of the GraphQL backbone: more than one page.
+
+    While GraphQL is challenged the tool does not raise here: it returns the
+    first page with its blocked note (#499). That answer is checked, then
+    raised as GraphQLBlocked so the mark records it as expected.
+    """
     res = server.get_reviews("54493401", limit=45)
+    if res.get("note") == server._REVIEWS_BLOCKED_NOTE and res["returned"] < 45:
+        assert res["returned"] == len(res["reviews"]) == server._REVIEW_PAGE_SIZE
+        assert res["has_more"] is True
+        raise GraphQLBlocked(res["note"])
     assert res["returned"] == 45
 
 
+@_NO_ROUTE_WHILE_BLOCKED
 def test_get_reviews_rating_filters_live():
     # positive
     pos = server.get_reviews(
@@ -129,6 +153,7 @@ def test_get_reviews_rating_filters_live():
     assert all(r["rating"] <= 2 for r in crit["reviews"])
 
 
+@_NO_ROUTE_WHILE_BLOCKED
 def test_get_reviews_sort_language_and_search_live():
     newest = server.get_reviews("54493401", limit=5, sort="newest")
     oldest = server.get_reviews("54493401", limit=5, sort="oldest")
@@ -247,11 +272,20 @@ def test_popular_books_year_live():
     assert b["url"].startswith("https://www.goodreads.com/book/show/")
 
 
+@_NO_ROUTE_WHILE_BLOCKED
 def test_popular_books_month_paginates_live():
+    """While GraphQL is challenged the tool returns the chart page's entries
+    with its blocked note (#499); handled as in the reviews test past 30."""
     res = server.popular_books(2025, 12, limit=35)  # month (Book nodes), >1 page
-    assert res["returned"] == 35
     assert [b["rank"] for b in res["books"][:3]] == [1, 2, 3]
     assert all(b["title"] and b["url"] for b in res["books"])
+    if res.get("note") == server._CHART_BLOCKED_NOTE and res["returned"] < 35:
+        # The chart page embeds about 15 entries; a GraphQL page holds 30.
+        assert 10 <= res["returned"] <= server._POPULAR_PAGE_SIZE
+        assert res["returned"] == len(res["books"])
+        assert res["has_more"] is True
+        raise GraphQLBlocked(res["note"])
+    assert res["returned"] == 35
 
 
 def test_popular_books_rejects_bad_month_live():

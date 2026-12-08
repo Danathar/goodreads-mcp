@@ -99,7 +99,11 @@ In rough order of robustness:
    `_paginated_graphql_edges` applies it; `series_books` alone reads its
    series page instead, since that page covers the whole `limit`, and keeps
    the items already read only if that page cannot be read. A new page
-   route starts from `_book_ids_or_page`.
+   route starts from `_book_ids_or_page`. The live tests for the cases with
+   no route (filtered, sorted, searched or later-page reviews, `popular_books`
+   past the first chart page, and `test_graphql_config_resolves_live`) are
+   expected failures on `GraphQLBlocked` alone, by owner decision on #499;
+   do not mark any other test that way without a new one.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
    `/user/show/{uid}` (the review-list page `/review/list/{uid}` went
