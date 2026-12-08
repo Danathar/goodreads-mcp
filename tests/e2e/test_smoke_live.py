@@ -156,6 +156,19 @@ def test_similar_books_live():
     assert b["url"].startswith("https://www.goodreads.com/book/show/")
 
 
+def test_similar_page_lists_similar_books_live():
+    """The similar-books page route itself, whether or not GraphQL answers
+    today: `similar_books` reads it when GraphQL is challenged (#505)."""
+    books, _ = server._similar_page_books({"work_legacy_id": "2792775"}, 100)
+    assert len(books) >= 5
+    assert "2767052" not in [b["book_id"] for b in books]  # the book itself
+    assert all(b["book_id"] and b["title"] and b["author"] for b in books)
+    assert all(b["cover"].startswith("https://") for b in books)
+    assert all(
+        b["url"].startswith("https://www.goodreads.com/book/show/") for b in books
+    )
+
+
 def test_author_books_live():
     res = server.author_books("2767052", limit=5)  # Suzanne Collins
     assert res["author"] == "Suzanne Collins"

@@ -59,6 +59,24 @@ def test_paginated_graphql_edges_reports_more_when_limit_reached(monkeypatch):
     assert total is None
 
 
+def test_paginated_graphql_edges_does_not_signal_a_next_page_on_the_last_one(monkeypatch):
+    def graphql(query, variables):
+        return {
+            "connection": {
+                "edges": [{"node": {"legacyId": 1}}],
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+            }
+        }
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    signals: list[bool] = []
+    server._paginated_graphql_edges(
+        "query", "connection", {}, 5, on_next_page=lambda: signals.append(True)
+    )
+
+    assert signals == []
+
+
 def test_paginated_graphql_edges_uses_bounded_page_sizes(monkeypatch):
     calls: list[dict[str, Any]] = []
 
