@@ -52,6 +52,8 @@ Offline fixture tests in `tests/`, a live test in
 list in `tests/test_book_id_chaining.py`, which feeds every emitted `book_id`
 back into every tool that takes one; a tool that takes a `book_id` also moves
 that file's pinned consumer list. CI runs `pytest -q --cov-fail-under=55`.
+It also fails on a branch outcome in `goodreads_mcp/` that no test takes, unless
+it carries the no-branch pragma (see AGENTS.md, Testing).
 A new live test changes the skipped count in the offline-tests row of
 `docs/quality.md`; the offline figure there is a floor, so it needs an edit
 only if the count test says so.

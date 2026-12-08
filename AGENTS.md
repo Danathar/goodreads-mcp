@@ -190,6 +190,12 @@ GOODREADS_LIVE=1 pytest tests/e2e -v       # live, hits real Goodreads
 
 CI enforces `--cov-fail-under=55` on `goodreads_mcp`.
 
+CI also fails when any branch outcome in `goodreads_mcp/` is taken by no test
+(`scripts/check_branch_coverage.py`), so `pytest -q` can pass and CI still
+fail. Add a test for each one, or mark one that cannot be taken with
+`# pragma: no branch`. The Bash guard refuses the JSON report the script reads,
+so a Claude session leaves that checklist box unticked and relies on CI.
+
 **If you change parsing logic, run the live suite.** Offline tests use
 fixtures and by construction cannot catch a Goodreads markup change — which is
 this project's most common real failure.

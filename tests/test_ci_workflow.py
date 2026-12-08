@@ -23,6 +23,10 @@ So both steps are **run**, with the reader and runner in
 and the floor interpreter were asked to do, and the gate step for real, with
 pytest collecting one passing test that touches nothing in the package, which
 must fail on coverage alone.
+
+The branch-outcome step is run too, against a report holding one untaken
+outcome, which it must fail on; it must also come after the gate step, which
+writes that report.
 """
 
 from __future__ import annotations
