@@ -19,6 +19,7 @@ Full guidance lives in [AGENTS.md](../AGENTS.md). The essentials, inline:
 - **Don't increase request rate.** Single shared client, exponential backoff on
   429/503, browser-faithful headers.
 - **Tests:** `pytest -q` is offline and fixture-based (CI runs it with a 55%
-  coverage gate). `GOODREADS_LIVE=1 pytest tests/e2e -v` hits the network — run
-  it whenever you change parsing.
+  coverage gate). CI also fails on a branch outcome in the package that no
+  test takes, unless it carries the no-branch pragma (see AGENTS.md).
+  `GOODREADS_LIVE=1 pytest tests/e2e -v` hits the network — run it whenever you change parsing.
 - Keep `pyproject.toml` and `manifest.json` versions in sync.

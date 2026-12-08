@@ -11,6 +11,7 @@ what's known-weak, and where the real risk sits.
 |---|---|---|
 | offline test suite | `ci.yml` on every push/PR to `main` | yes |
 | coverage floor, 55% | `ci.yml` (`--cov-fail-under`) | yes |
+| every branch outcome in `goodreads_mcp/` taken by a test, or marked `# pragma: no branch` (`scripts/check_branch_coverage.py`) | `ci.yml` | yes |
 | offline suite at the declared dependency floors (`uv pip install --resolution lowest-direct`) | `ci.yml` | yes |
 | MCPB manifest validation | `ci.yml` | yes |
 | every workflow `uses:` pinned to a full commit SHA with its tag as a comment, one pin per action, and a Dependabot `github-actions` entry to move them (`tests/test_action_pins.py`) | `ci.yml` | yes |
