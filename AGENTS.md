@@ -93,7 +93,12 @@ In rough order of robustness:
    `popular_books` (first chart page) and `series_books` (standalone check)
    fall back to page `__NEXT_DATA__`, and `series_books` for a book in a
    series and `similar_books` read their Rails pages (item 4, #505); the
-   other GraphQL tools raise it.
+   other GraphQL tools raise it. A challenge on a later page of a walk is
+   one rule for every paginated tool (#514): the items already read stand,
+   `has_more` is true and the result carries a `note`.
+   `_paginated_graphql_edges` applies it; `series_books` alone reads its
+   series page instead, since that page covers the whole `limit`. A new page
+   route starts from `_book_ids_or_page`.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
    `/user/show/{uid}` (the review-list page `/review/list/{uid}` went
@@ -111,7 +116,9 @@ In rough order of robustness:
    and `has_more` stays honest. `series_books` reads `/series/{id}` this
    way, and `similar_books` reads `/book/similar/{work_id}` (the first
    `SimilarBooksList` is the book itself, so it is skipped). `author_books`,
-   `get_editions` and `book_lists` have no route yet.
+   `get_editions` and `book_lists` have no route yet: as fetched on
+   2026-12-08, `/author/list/{id}`, `/work/editions/{work}` and
+   `/list/book/{work}` embed no React props for their books, only markup.
 5. **Shelf RSS** — `/review/list_rss/{user_id}?shelf=...`, structured XML.
    It was the most robust surface until Oct 2026, when Goodreads began
    answering it with 404 for every user id (#421). `get_shelf` still calls it

@@ -20,6 +20,11 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
+A challenge on a later page of a walk follows one rule (#514): the items
+already read stand, `has_more` is true and the result carries a note.
+`series_books` is the one exception: its series page covers the whole limit,
+so it reads that page instead.
+
 These go through the real client with a mock transport, so the challenge is
 detected by the same code that detects it live.
 """
@@ -748,42 +753,6 @@ def test_similar_books_falls_back_when_only_the_similar_post_is_challenged(
     assert sent == [("GET", "/book/similar/2792775")]
 
 
-def test_similar_books_keeps_has_more_when_a_later_page_is_challenged(
-    blocked, monkeypatch
-):
-    """The first GraphQL page said there are more, so the page fallback must
-    not report that there are none."""
-    _, pages, _ = blocked
-    pages["/book/similar/2792775"] = _SIMILAR_PAGE
-    cursors: list[str | None] = []
-
-    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
-        if query == server._Q_BOOK_IDS:
-            return {
-                "getBookByLegacyId": {
-                    "legacyId": 1,
-                    "title": "A Book",
-                    "work": {"id": "kca://work/1", "legacyId": 2792775},
-                }
-            }
-        cursors.append(variables["pagination"].get("after"))
-        if cursors[-1]:
-            raise GraphQLBlocked("blocked")
-        return {
-            "getSimilarBooks": {
-                "pageInfo": {"hasNextPage": True, "nextPageToken": "2"},
-                "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
-            }
-        }
-
-    monkeypatch.setattr(server.gr, "graphql", graphql)
-    res = server.similar_books("1", limit=100)
-    assert cursors == [None, "2"]
-    assert res["returned"] == 20
-    assert res["has_more"] is True
-    assert "#499" in res["note"]
-
-
 def test_the_book_ids_query_asks_for_the_work_legacy_id():
     """The similar page is keyed on the work's legacy id; a lookup that
     answered must carry it too."""
@@ -905,6 +874,143 @@ def test_similar_books_keeps_graphql_when_it_answers(monkeypatch):
             "url": f"{BASE}/book/show/7",
         }
     ]
+
+
+# ------------------------------------------- a later page is challenged
+
+
+_IDS_LOOKUP = {
+    "getBookByLegacyId": {
+        "legacyId": 1,
+        "id": "kca://book/1",
+        "title": "A Book",
+        "work": {"id": "kca://work/1", "legacyId": 2792775},
+        "primaryContributorEdge": {
+            "node": {
+                "id": "kca://author/9",
+                "name": "An Author",
+                "webUrl": f"{BASE}/author/show/9",
+            }
+        },
+        "bookSeries": [
+            {"series": {"id": "kca://series/5", "title": "Arc", "webUrl": _SERIES_URL}}
+        ],
+    }
+}
+
+
+def _two_page_graphql(connection: str, *, second_blocked: bool):
+    """A GraphQL fake whose lookup answers and whose `connection` has two
+    pages of one edge each. The second is challenged when `second_blocked`.
+    Returns the fake and the cursors it was asked for."""
+    cursors: list[str | None] = []
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        after = variables["pagination"].get("after")
+        cursors.append(after)
+        if after is None:
+            return {
+                connection: {
+                    "pageInfo": {"hasNextPage": True, "nextPageToken": "2"},
+                    "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
+                }
+            }
+        if second_blocked:
+            raise GraphQLBlocked("blocked")
+        return {
+            connection: {
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+                "edges": [{"node": {"legacyId": 8, "title": "Eight"}}],
+            }
+        }
+
+    return graphql, cursors
+
+
+@pytest.mark.parametrize(
+    ("tool", "connection", "items"),
+    [
+        pytest.param(server.similar_books, "getSimilarBooks", "similar", id="similar_books"),
+        pytest.param(server.author_books, "getWorksByContributor", "works", id="author_books"),
+        pytest.param(server.get_editions, "getEditions", "editions", id="get_editions"),
+        pytest.param(server.book_lists, "getBookListsOfBook", "lists", id="book_lists"),
+    ],
+)
+@pytest.mark.parametrize(
+    "second_blocked", [True, False], ids=["page-2-challenged", "page-2-answered"]
+)
+def test_a_challenge_on_a_later_page_keeps_what_was_read(
+    monkeypatch, tool, connection, items, second_blocked
+):
+    """The shared rule (#514), through the shared walker: a challenged page 2
+    ends the walk, page 1 stands, `has_more` is true and the note says why.
+    No page is read in its place. When page 2 answers, the walk is whole and
+    carries no note."""
+    graphql, cursors = _two_page_graphql(connection, second_blocked=second_blocked)
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a later-page challenge must not read a page")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = tool("1", limit=100)
+    assert cursors == [None, "2"]
+    if second_blocked:
+        assert res["returned"] == 1
+        assert len(res[items]) == 1
+        assert res["has_more"] is True
+        assert res["note"] == server._CUT_SHORT_NOTE
+    else:
+        assert res["returned"] == 2
+        assert res["has_more"] is False
+        assert "note" not in res
+
+
+def test_a_challenge_on_the_first_page_still_raises_from_the_walker(monkeypatch):
+    """The tool decides what a blocked first page means, so the walker
+    raises it rather than return an empty, cut-short list."""
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    with pytest.raises(GraphQLBlocked):
+        server._paginated_graphql_edges("Q", "conn", {}, 5)
+
+
+def test_series_books_reads_the_series_page_when_a_later_page_is_challenged(
+    blocked, monkeypatch
+):
+    """The documented exception to the rule (#514): the series page holds up
+    to 100 works, as many as the limit allows, so it beats the one page
+    GraphQL sent."""
+    _, pages, sent = blocked
+    pages["/series/73758"] = _SERIES_PAGE
+    graphql, cursors = _two_page_graphql("getWorksForSeries", second_blocked=True)
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.series_books("1", limit=100)
+    assert cursors == [None, "2"]
+    assert res["returned"] == 8
+    assert res["has_more"] is False
+    assert res["note"] == server._SERIES_BLOCKED_NOTE
+    assert sent == [("GET", "/series/73758")]
+
+
+def test_series_books_keeps_both_graphql_pages_when_neither_is_challenged(monkeypatch):
+    graphql, cursors = _two_page_graphql("getWorksForSeries", second_blocked=False)
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the series page must not be read when GraphQL answers")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = server.series_books("1", limit=100)
+    assert cursors == [None, "2"]
+    assert res["returned"] == 2
+    assert res["has_more"] is False
+    assert "note" not in res
 
 
 # ---------------------------------------------------------- popular_books

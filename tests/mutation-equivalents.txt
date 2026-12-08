@@ -117,9 +117,3 @@ line: 1500
 was: prefix = "\n".join(raw_lines[: count + 1])
 now: prefix = "\n".join(raw_lines[: count + 2])
 why: the same lines are tried one iteration earlier; only the first line alone is lost, and a first line that splits as typed also splits with its comment taken out, which is read by itself as a line of its own just above
-
-file: goodreads_mcp/server.py
-line: 1107
-was: on_next_page=lambda: more_pages.append(True),
-now: on_next_page=lambda: more_pages.append(False),
-why: more_pages is only read through bool(), and a list with an item in it is true whatever the item is

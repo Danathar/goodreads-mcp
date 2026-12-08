@@ -525,6 +525,13 @@ def _walk_connection(
     does not end it), or on a cursor already followed. The caller stops
     sooner by leaving the loop once it has what it wants, and reports
     ``has_more`` when ``next_token`` is set or it left edges unread.
+
+    A ``GraphQLBlocked`` that ``fetch_page`` raises (#499) passes through.
+    The rule for it is the same in every paginated tool (#514): on the first
+    page it is raised, so the tool can take its page route or report the
+    block; on a later page the walk ends, the items already read stand,
+    ``has_more`` is true and the result carries a ``note``.
+    ``_paginated_graphql_edges`` applies it for the discovery tools.
     """
     token: str | None = None
     seen_tokens: set[str] = set()
@@ -549,20 +556,22 @@ def _paginated_graphql_edges(
     connection_name: str,
     variables: dict[str, Any],
     limit: int,
-    on_next_page: Callable[[], None] | None = None,
-) -> tuple[list[dict[str, Any]], bool, int | None]:
+) -> tuple[list[dict[str, Any]], bool, int | None, bool]:
     """Collect a bounded number of edges from a GraphQL connection.
 
-    Returns ``(edges, has_more, total_count)``; every returned edge has a
-    ``node``. Null edges and edges whose node is null are skipped and not
-    counted. Every supported discovery connection uses Goodreads' standard
-    PaginationInput and PageInfo shapes. ``on_next_page`` is called for each
-    page that names a next one, so a caller keeps that fact if a later request
-    raises.
+    Returns ``(edges, has_more, total_count, cut_short)``; every returned edge
+    has a ``node``. Null edges and edges whose node is null are skipped and
+    not counted. Every supported discovery connection uses Goodreads' standard
+    PaginationInput and PageInfo shapes.
+
+    A ``GraphQLBlocked`` on the first page is raised, so the tool can read
+    its page instead. On a later page it ends the walk (#514): the edges
+    already read are returned with ``has_more`` true and ``cut_short`` true,
+    and the tool adds ``_CUT_SHORT_NOTE`` to its result.
     """
     want = _validate_discovery_limit(limit)
     if want == 0:
-        return [], False, None
+        return [], False, None, False
 
     def fetch_page(token: str | None) -> dict[str, Any]:
         # Goodreads' cursor is a page number and the server derives the
@@ -577,28 +586,44 @@ def _paginated_graphql_edges(
     collected: list[dict[str, Any]] = []
     total_count: int | None = None
     has_more = False
+    cut_short = False
+    any_page_read = False
     # Edges read so far, the skipped null ones included: they are not unread
     # results, so they must not make `totalCount` report more.
     read = 0
 
-    for connection, next_token in _walk_connection(fetch_page, _MAX_DISCOVERY_PAGES):
-        if total_count is None:
-            total_count = connection.get("totalCount")
-        if next_token and on_next_page:
-            on_next_page()
+    try:
+        for connection, next_token in _walk_connection(
+            fetch_page, _MAX_DISCOVERY_PAGES
+        ):
+            any_page_read = True
+            if total_count is None:
+                total_count = connection.get("totalCount")
 
-        raw_edges = connection.get("edges") or []
-        page_edges = [e for e in raw_edges if e and e.get("node")]
-        read += len(raw_edges)
-        remaining = want - len(collected)
-        collected.extend(page_edges[:remaining])
-        has_more = bool(next_token) or len(page_edges) > remaining
-        if len(collected) >= want:
-            break
+            raw_edges = connection.get("edges") or []
+            page_edges = [e for e in raw_edges if e and e.get("node")]
+            read += len(raw_edges)
+            remaining = want - len(collected)
+            collected.extend(page_edges[:remaining])
+            has_more = bool(next_token) or len(page_edges) > remaining
+            if len(collected) >= want:
+                break
+    except GraphQLBlocked:
+        if not any_page_read:
+            raise
+        # Only a page that named a next one leads here, so `has_more` is
+        # already true: Goodreads said more follow.
+        cut_short = True
 
     if total_count is not None and read < total_count:
         has_more = True
-    return collected, has_more, total_count
+    return collected, has_more, total_count, cut_short
+
+
+_CUT_SHORT_NOTE = (
+    "Goodreads blocked a later page of this list (#499), so it stops at the "
+    "results read before the block. Goodreads has more than were returned."
+)
 
 
 def _book_by_legacy_id(query: str, book_id: str) -> dict[str, Any]:
@@ -629,6 +654,15 @@ def _book_ids_from_page(book_id: str) -> dict[str, Any]:
     of GraphQL, for when Goodreads blocks GraphQL (#499)."""
     apollo = _fetch_book_apollo(book_id)
     return _book_ids(_resolve_refs(apollo, _find_book(apollo, book_id)))
+
+
+def _book_ids_or_page(book_id: str) -> dict[str, Any]:
+    """`_resolve_book_ids`, or `_book_ids_from_page` when Goodreads blocks the
+    GraphQL lookup (#499). The page route of every GraphQL tool starts here."""
+    try:
+        return _resolve_book_ids(book_id)
+    except GraphQLBlocked:
+        return _book_ids_from_page(book_id)
 
 
 def _book_ids(book: dict[str, Any]) -> dict[str, Any]:
@@ -1088,40 +1122,30 @@ def similar_books(book_id: str, limit: int = 10) -> dict[str, Any]:
 
     While Goodreads blocks its GraphQL backend (#499), the books come from
     the book's "similar books" page instead (about 20, in the page's order)
-    and the result carries a 'note' saying so.
+    and the result carries a 'note' saying so. When only a later page is
+    blocked, the books already read are returned, with 'has_more' true and a
+    'note'.
     """
     _validate_discovery_limit(limit)
+    # The book page still gives the work id the similar page is keyed on.
+    ids = _book_ids_or_page(book_id)
     try:
-        ids = _resolve_book_ids(book_id)
-    except GraphQLBlocked:
-        # The book page still gives the work id the similar page is keyed
-        # on (#499).
-        ids = _book_ids_from_page(book_id)
-    more_pages: list[bool] = []
-    try:
-        edges, has_more, _ = _paginated_graphql_edges(
-            _Q_SIMILAR,
-            "getSimilarBooks",
-            {"id": ids["book_kca"]},
-            limit,
-            on_next_page=lambda: more_pages.append(True),
+        edges, has_more, _, cut_short = _paginated_graphql_edges(
+            _Q_SIMILAR, "getSimilarBooks", {"id": ids["book_kca"]}, limit
         )
     except GraphQLBlocked:
         books, has_more = _similar_page_books(ids, limit)
-        # A later page was challenged: GraphQL had already said there are
-        # more books than the ones it sent.
-        has_more = has_more or bool(more_pages)
-        blocked = True
+        note: str | None = _SIMILAR_BLOCKED_NOTE
     else:
         books = [_book_summary(e["node"]) for e in edges]
-        blocked = False
+        note = _CUT_SHORT_NOTE if cut_short else None
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
         "returned": len(books),
         "has_more": has_more,
         "similar": books,
-        **({"note": _SIMILAR_BLOCKED_NOTE} if blocked else {}),
+        **({"note": note} if note else {}),
     }
 
 
@@ -1188,13 +1212,15 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
     popularity. Each result has book_id/title/author/rating/url. Results
     paginate in batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
+    While Goodreads blocks its GraphQL backend (#499), this raises
+    GraphQLBlocked. When only a later page is blocked, the works already read
+    are returned, with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
     if not ids["contributor_kca"]:
         raise ValueError(f"Could not resolve an author for book {book_id!r}.")
-    edges, has_more, total_count = _paginated_graphql_edges(
+    edges, has_more, total_count, cut_short = _paginated_graphql_edges(
         _Q_AUTHOR,
         "getWorksByContributor",
         {
@@ -1210,6 +1236,7 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
         "returned": len(works),
         "has_more": has_more,
         "works": works,
+        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
     }
 
 
@@ -1229,17 +1256,15 @@ def series_books(
     While Goodreads blocks its GraphQL backend (#499), the books come from
     the series page instead (up to 100, in the page's order) and the result
     carries a 'note' saying so; 'is_primary' is null there, because the page
-    does not say which entries are main-sequence works.
+    does not say which entries are main-sequence works. When a later page is
+    blocked, the books also come from the series page.
     """
     _validate_discovery_limit(limit)
     if series_index < 0:
         raise ValueError("series_index must be zero or greater.")
-    try:
-        ids = _resolve_book_ids(book_id)
-    except GraphQLBlocked:
-        # The book page still says whether the book is in a series, and
-        # links each series' page (#499).
-        ids = _book_ids_from_page(book_id)
+    # The book page still says whether the book is in a series, and links
+    # each series' page (#499).
+    ids = _book_ids_or_page(book_id)
     memberships = ids["series_memberships"]
     if not memberships:
         return {
@@ -1258,7 +1283,7 @@ def series_books(
         )
     selected_series = memberships[series_index]
     try:
-        edges, has_more, _ = _paginated_graphql_edges(
+        edges, has_more, _, cut_short = _paginated_graphql_edges(
             _Q_SERIES,
             "getWorksForSeries",
             {
@@ -1266,11 +1291,17 @@ def series_books(
             },
             limit,
         )
+        blocked = cut_short
     except GraphQLBlocked:
-        # The series page lists up to 100 works, as many as `limit` allows,
-        # so it answers the whole call (#505).
-        books, has_more = _series_page_books(selected_series, limit)
         blocked = True
+    if blocked:
+        # The series page lists up to 100 works, as many as `limit` allows,
+        # so it answers the whole call (#505). That is why a block on a later
+        # page also reads it, where the other discovery tools keep the works
+        # already read (the rule in `_paginated_graphql_edges`, #514): the
+        # page gives every work the call can ask for, the cut-short walk
+        # only some.
+        books, has_more = _series_page_books(selected_series, limit)
     else:
         books = []
         for e in edges:
@@ -1278,7 +1309,6 @@ def series_books(
             summary["placement"] = e.get("seriesPlacement")
             summary["is_primary"] = e.get("isPrimary")
             books.append(summary)
-        blocked = False
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
@@ -1362,11 +1392,13 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
     Useful for "which edition / format / ISBN" questions. Results paginate in
     batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
+    While Goodreads blocks its GraphQL backend (#499), this raises
+    GraphQLBlocked. When only a later page is blocked, the editions already
+    read are returned, with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
-    edges, has_more, total_count = _paginated_graphql_edges(
+    edges, has_more, total_count, cut_short = _paginated_graphql_edges(
         _Q_EDITIONS, "getEditions", {"id": ids["work_kca"]}, limit
     )
     editions = []
@@ -1395,6 +1427,7 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
         "returned": len(editions),
         "has_more": has_more,
         "editions": editions,
+        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
     }
 
 
@@ -1407,11 +1440,13 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
     and a 'url'. Good for "what kind of book is this / what's it grouped with"
     and for discovery. Results paginate in batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
+    While Goodreads blocks its GraphQL backend (#499), this raises
+    GraphQLBlocked. When only a later page is blocked, the lists already read
+    are returned, with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
     ids = _resolve_book_ids(book_id)
-    edges, has_more, _ = _paginated_graphql_edges(
+    edges, has_more, _, cut_short = _paginated_graphql_edges(
         _Q_BOOK_LISTS, "getBookListsOfBook", {"id": ids["book_kca"]}, limit
     )
     lists = [
@@ -1430,6 +1465,7 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
         "returned": len(lists),
         "has_more": has_more,
         "lists": lists,
+        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
     }
 
 

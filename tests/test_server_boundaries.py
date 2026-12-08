@@ -211,7 +211,7 @@ def test_discovery_walk_has_more_when_total_count_is_one_past_what_was_read(monk
     )
     monkeypatch.setattr(server.gr, "graphql", recorder)
 
-    edges, has_more, total = server._paginated_graphql_edges("query", "connection", {}, 10)
+    edges, has_more, total, _ = server._paginated_graphql_edges("query", "connection", {}, 10)
 
     assert len(edges) == 2
     assert (has_more, total) == (True, 3)
