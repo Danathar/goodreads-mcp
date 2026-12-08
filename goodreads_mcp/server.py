@@ -6,7 +6,7 @@ Tools (all public data, no auth):
     get_book            __NEXT_DATA__ / Apollo state on book pages (.xml path)
     get_reviews         paginated reviews via the AppSync GraphQL backend
     similar_books       "readers also enjoyed" (GraphQL, or the similar-books page)
-    author_books        an author's bibliography (GraphQL)
+    author_books        an author's bibliography (GraphQL, or the author's books page)
     series_books        books in a series, with reading order (GraphQL)
     get_editions        published editions: formats/ISBNs (GraphQL)
     book_lists          Listopia lists a book appears on (GraphQL)
@@ -1213,23 +1213,32 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
     popularity. Each result has book_id/title/author/rating/url. Results
     paginate in batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises
-    GraphQLBlocked. When only a later page is blocked, the works already read
-    are returned, with 'has_more' true and a 'note'.
+    While Goodreads blocks its GraphQL backend (#499), the works come from
+    the author's books page instead (one request, in the page's popularity
+    order, with small cover thumbnails) and the result carries a 'note'
+    saying so. When only a later page is blocked, the works already read are
+    returned, with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
-    ids = _resolve_book_ids(book_id)
+    # The book page still names the author and links their page (#499).
+    ids = _book_ids_or_page(book_id)
     if not ids["contributor_kca"]:
         raise ValueError(f"Could not resolve an author for book {book_id!r}.")
-    edges, has_more, total_count, cut_short = _paginated_graphql_edges(
-        _Q_AUTHOR,
-        "getWorksByContributor",
-        {
-            "input": {"id": ids["contributor_kca"]},
-        },
-        limit,
-    )
-    works = [_work_summary(e["node"]) for e in edges]
+    try:
+        edges, has_more, total_count, cut_short = _paginated_graphql_edges(
+            _Q_AUTHOR,
+            "getWorksByContributor",
+            {
+                "input": {"id": ids["contributor_kca"]},
+            },
+            limit,
+        )
+    except GraphQLBlocked:
+        works, has_more, total_count = _author_page_works(ids, limit)
+        note: str | None = _AUTHOR_BLOCKED_NOTE
+    else:
+        works = [_work_summary(e["node"]) for e in edges]
+        note = _CUT_SHORT_NOTE if cut_short else None
     return {
         "author": ids["contributor_name"],
         "author_url": ids["contributor_url"],
@@ -1237,8 +1246,100 @@ def author_books(book_id: str, limit: int = 20) -> dict[str, Any]:
         "returned": len(works),
         "has_more": has_more,
         "works": works,
-        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
+        **({"note": note} if note else {}),
     }
+
+
+_AUTHOR_BLOCKED_NOTE = (
+    "Goodreads now blocks the bibliography backend for this server (#499), "
+    "so these works were read from the author's books page, in its order. "
+    "'total_works' is the count that page states, and 'cover' is the page's "
+    "small thumbnail."
+)
+
+# The author's books page `/author/list/{id}` is legacy Rails markup with no
+# embedded JSON for its works (#505), so `_author_page_works` reads the markup:
+# the one exception AGENTS.md allows, for this tool, `get_editions` and
+# `book_lists` only. Each work is a schema.org Book table row.
+_AUTHOR_ROW_RE = re.compile(
+    r'<tr\b[^>]*\bitemtype="https?://schema\.org/Book"[^>]*>(.*?)</tr>', re.S
+)
+_AUTHOR_ROW_LINK_RE = re.compile(
+    r'<a\b[^>]*\bclass="bookTitle"[^>]*\bhref="(/book/show/(\d+)[^"]*)"[^>]*>(.*?)</a>',
+    re.S,
+)
+# The cover link's title attribute is the bare title, the one GraphQL gives;
+# the title link's text adds the series ("The Hunger Games (The Hunger Games, #1)").
+_AUTHOR_ROW_BARE_TITLE_RE = re.compile(r'<a title="([^"]*)" href="/book/show/')
+_AUTHOR_ROW_AUTHOR_RE = re.compile(
+    r'<a\b[^>]*\bclass="authorName"[^>]*>\s*<span itemprop="name">([^<]*)</span>'
+)
+_AUTHOR_ROW_RATING_RE = re.compile(
+    r"([0-9.]+) avg rating\s*(?:&mdash;|\u2014)\s*([0-9,]+) ratings?\b"
+)
+_AUTHOR_ROW_COVER_RE = re.compile(r'<img\b[^>]*\bclass="bookCover"[^>]*\bsrc="([^"]+)"')
+# A later page is a live "next" link; the last page has a disabled <span>.
+_AUTHOR_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
+_AUTHOR_TOTAL_RE = re.compile(r"has ([0-9,]+) books? on Goodreads")
+
+
+def _author_page_works(
+    ids: dict[str, Any], limit: int
+) -> tuple[list[dict[str, Any]], bool, int | None]:
+    """``(works, has_more, total_works)`` for `author_books`, read off the
+    author's books page `/author/list/{author_id}` while Goodreads blocks
+    GraphQL (#499, #505).
+
+    One request asks the page for `limit` works (``per_page``), so a call
+    never walks pages. `has_more` is true when the page links a next page or
+    holds more works than asked for. The total is the count the page's
+    description states, or None. An author with no link to their page raises
+    the block; a page with no works raises ValueError, which must not read as
+    an author with no books.
+    """
+    match = re.search(r"/author/show/(\d+)", ids.get("contributor_url") or "")
+    if not match:
+        raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
+    want = _validate_discovery_limit(limit)
+    path = f"/author/list/{match.group(1)}"
+    page = gr.get(path, params={"per_page": want}).text
+    rows = _AUTHOR_ROW_RE.findall(page)
+    if not rows:
+        raise ValueError(f"No works list on the author page {path!r}.")
+    works: list[dict[str, Any]] = []
+    for row in rows:
+        link = _AUTHOR_ROW_LINK_RE.search(row)
+        if not link:
+            continue
+        href, legacy_id, label = link.groups()
+        bare = _AUTHOR_ROW_BARE_TITLE_RE.search(row)
+        author = _AUTHOR_ROW_AUTHOR_RE.search(row)
+        rating = _AUTHOR_ROW_RATING_RE.search(row)
+        cover = _AUTHOR_ROW_COVER_RE.search(row)
+        works.append(
+            {
+                "book_id": legacy_id,
+                "title": (
+                    html_mod.unescape(bare.group(1)) if bare else _clean_text(label)
+                ),
+                "author": (
+                    html_mod.unescape(author.group(1)).strip() if author else None
+                ),
+                "average_rating": parse_rating(rating.group(1)) if rating else None,
+                "ratings_count": (
+                    int(rating.group(2).replace(",", "")) if rating else None
+                ),
+                "cover": html_mod.unescape(cover.group(1)) if cover else None,
+                "url": BASE + html_mod.unescape(href),
+            }
+        )
+    total = _AUTHOR_TOTAL_RE.search(page)
+    has_more = len(works) > want or bool(_AUTHOR_NEXT_PAGE_RE.search(page))
+    return (
+        works[:want],
+        has_more,
+        int(total.group(1).replace(",", "")) if total else None,
+    )
 
 
 @mcp.tool(annotations=_READ_ONLY)

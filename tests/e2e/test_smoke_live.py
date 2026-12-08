@@ -201,6 +201,27 @@ def test_author_books_live():
     assert res["total_works"] and res["total_works"] > 1
     titles = [w["title"] for w in res["works"]]
     assert "The Hunger Games" in titles
+    if "note" in res:
+        # GraphQL was challenged and the author's books page answered (#499, #505).
+        assert res["note"] == server._AUTHOR_BLOCKED_NOTE
+    # The author's books page route itself, whether or not GraphQL answers
+    # today: `author_books` reads its markup when GraphQL is challenged (#505).
+    works, has_more, total = server._author_page_works(
+        {"contributor_url": "https://www.goodreads.com/author/show/153394.Suzanne_Collins"},
+        5,
+    )
+    assert len(works) == 5
+    assert has_more is True
+    assert total and total > 5
+    assert works[0]["book_id"] == "2767052"
+    assert works[0]["title"] == "The Hunger Games"
+    assert all(w["author"] == "Suzanne Collins" for w in works)
+    assert all(isinstance(w["average_rating"], float) for w in works)
+    assert all(isinstance(w["ratings_count"], int) for w in works)
+    assert all(w["cover"].startswith("https://") for w in works)
+    assert all(
+        w["url"].startswith("https://www.goodreads.com/book/show/") for w in works
+    )
 
 
 def test_series_books_live():

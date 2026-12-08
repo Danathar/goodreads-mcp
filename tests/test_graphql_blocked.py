@@ -17,6 +17,10 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
 * `similar_books` reads `/book/similar/{work_id}` the same way (#505): the
   JSON props of its `SimilarBooksList` React components, from a fixture saved
   from the live page.
+* `author_books` reads the author's books page `/author/list/{author_id}`
+  (#505). That page embeds no JSON for its works, so it is the one route here
+  that reads markup, under the exception AGENTS.md makes for it (fixture
+  saved from the live page).
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
@@ -60,6 +64,12 @@ _SERIES_URL = f"{BASE}/series/73758-the-hunger-games"
 # on 2026-12-06 (#505).
 _SIMILAR_PAGE = (
     Path(__file__).parent / "fixtures" / "similar-2792775.html"
+).read_text(encoding="utf-8")
+
+# Suzanne Collins' books page, 20 works a page, saved from Goodreads on
+# 2026-12-08 (#505).
+_AUTHOR_PAGE = (
+    Path(__file__).parent / "fixtures" / "author-list-153394.html"
 ).read_text(encoding="utf-8")
 
 
@@ -660,9 +670,7 @@ def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
     assert "note" not in res
 
 
-@pytest.mark.parametrize(
-    "tool", [server.author_books, server.get_editions, server.book_lists]
-)
+@pytest.mark.parametrize("tool", [server.get_editions, server.book_lists])
 def test_the_other_discovery_tools_raise_the_block(blocked, tool):
     with pytest.raises(GraphQLBlocked, match="now blocks"):
         tool("1")
@@ -868,6 +876,295 @@ def test_similar_books_keeps_graphql_when_it_answers(monkeypatch):
             "book_id": "7",
             "title": "Seven",
             "author": "Writer",
+            "average_rating": 4.2,
+            "ratings_count": 90,
+            "cover": "https://images.example/7.jpg",
+            "url": f"{BASE}/book/show/7",
+        }
+    ]
+
+
+# ----------------------------------------------------------- author_books
+
+
+def test_author_books_falls_back_to_the_author_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = _AUTHOR_PAGE
+    res = server.author_books("1", limit=100)
+    assert res["author"] == "An Author"
+    assert res["author_url"] == f"{BASE}/author/show/9"
+    # The count the page's description states, not the 20 it lists.
+    assert res["total_works"] == 61
+    assert res["returned"] == 20
+    # The page links a next page, so more works follow.
+    assert res["has_more"] is True
+    assert res["note"] == server._AUTHOR_BLOCKED_NOTE
+    assert "#499" in res["note"]
+    assert res["works"][0] == {
+        "book_id": "2767052",
+        "title": "The Hunger Games",
+        "author": "Suzanne Collins",
+        "average_rating": 4.36,
+        "ratings_count": 10416162,
+        "cover": "https://i.gr-assets.com/images/S/compressed.photo.goodreads.com"
+        "/books/1586722975i/2767052._SX50_.jpg",
+        "url": f"{BASE}/book/show/2767052-the-hunger-games",
+    }
+    # In the page's order; the bare title, not the title link's series text.
+    assert [w["title"] for w in res["works"][:3]] == [
+        "The Hunger Games",
+        "Catching Fire",
+        "Mockingjay",
+    ]
+    # A translated edition with three credited names: the first is the author,
+    # and a link with no slug still gives the id.
+    japanese = res["works"][15]
+    assert japanese["book_id"] == "18674682"
+    assert japanese["title"] == "ハンガー・ゲーム（上）"
+    assert japanese["author"] == "Suzanne Collins"
+    assert japanese["url"] == f"{BASE}/book/show/18674682"
+    assert japanese["ratings_count"] == 2565
+    assert res["works"][-1]["book_id"] == "782593"
+    assert all(
+        w["book_id"] and w["title"] and w["author"] and w["cover"] and w["url"]
+        for w in res["works"]
+    )
+    assert all(isinstance(w["average_rating"], float) for w in res["works"])
+    # The lookup is challenged, the book page gives the author, the works
+    # query is tried (and challenged) on its own, then the author page.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+        ("GET", "/author/list/9"),
+    ]
+
+
+def _no_next_page(page: str) -> str:
+    """The page as Goodreads serves the last one: no live "next" link."""
+    assert '<a class="next_page"' in page
+    return page.replace('<a class="next_page"', '<span class="next_page disabled"')
+
+
+@pytest.mark.parametrize(
+    ("limit", "next_page", "returned", "has_more"),
+    [
+        pytest.param(5, True, 5, True, id="stopped-with-a-next-page"),
+        pytest.param(5, False, 5, True, id="stopped-with-works-left-on-the-page"),
+        pytest.param(20, False, 20, False, id="stopped-on-the-last-work"),
+        pytest.param(100, False, 20, False, id="fewer-than-asked-for"),
+        pytest.param(20, True, 20, True, id="page-full-and-a-next-page"),
+    ],
+)
+def test_author_books_fallback_has_more_only_when_works_are_left(
+    blocked, limit, next_page, returned, has_more
+):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = _AUTHOR_PAGE if next_page else _no_next_page(_AUTHOR_PAGE)
+    res = server.author_books("1", limit=limit)
+    assert res["returned"] == returned
+    assert len(res["works"]) == returned
+    assert res["works"][0]["book_id"] == "2767052"
+    assert res["has_more"] is has_more
+
+
+@pytest.mark.parametrize(
+    ("limit", "per_page"),
+    [pytest.param(7, 7, id="the-limit"), pytest.param(500, 100, id="capped")],
+)
+def test_author_books_fallback_asks_the_page_for_the_limit_in_one_request(
+    monkeypatch, limit, per_page
+):
+    """One request, sized to the call: the page is never walked."""
+    lookup = {
+        "getBookByLegacyId": {
+            "legacyId": 1,
+            "title": "A Book",
+            "primaryContributorEdge": {
+                "node": {"id": "kca://author/9", "name": "An Author",
+                         "webUrl": f"{BASE}/author/show/9.An_Author"}
+            },
+        }
+    }
+    gets: list[tuple[str, dict[str, Any]]] = []
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return lookup
+        raise GraphQLBlocked("blocked")
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        gets.append((url, kwargs))
+        return httpx.Response(200, text=_AUTHOR_PAGE)
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", get)
+    res = server.author_books("1", limit=limit)
+    assert gets == [("/author/list/9", {"params": {"per_page": per_page}})]
+    assert res["author"] == "An Author"
+    assert res["returned"] == min(per_page, 20)
+    assert res["note"] == server._AUTHOR_BLOCKED_NOTE
+
+
+def test_author_books_falls_back_when_only_the_works_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered (with the author's link); the works POST was
+    challenged."""
+    _, pages, sent = blocked
+    pages["/author/list/9"] = _AUTHOR_PAGE
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.author_books("1", limit=3)
+    assert res["author"] == "An Author"
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert res["note"] == server._AUTHOR_BLOCKED_NOTE
+    assert sent == [("GET", "/author/list/9")]
+
+
+def test_author_books_without_an_author_link_raises_the_block(blocked, monkeypatch):
+    _, _, sent = blocked
+    lookup = {
+        "getBookByLegacyId": {
+            "legacyId": 1,
+            "title": "A Book",
+            "primaryContributorEdge": {"node": {"id": "kca://author/9", "name": "An Author"}},
+        }
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return lookup
+        raise GraphQLBlocked(client_mod.GRAPHQL_BLOCKED_MESSAGE)
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    with pytest.raises(GraphQLBlocked, match="now blocks"):
+        server.author_books("1")
+    assert sent == []
+
+
+def test_author_books_on_a_page_without_works_raises(blocked):
+    """No works on the page is not "this author has no books"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = "<html><body>Nothing here</body></html>"
+    with pytest.raises(ValueError, match="No works list on the author page '/author/list/9'"):
+        server.author_books("1")
+
+
+def _author_row(body: str) -> str:
+    return f'<tr itemscope itemtype="http://schema.org/Book">{body}</tr>\n'
+
+
+def test_author_books_fallback_reads_bare_rows_with_nulls(blocked):
+    """A row with no book link is not a work; a work with no cover title,
+    author, rating or cover still is one, with nulls. Entities are decoded,
+    and one rating reads as singular."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = (
+        "<html><head><meta content='An Author has 1 book on Goodreads with 1 "
+        "ratings.' name='description'></head><body><table>"
+        + _author_row('<td><a class="authorName" href="/author/show/9">'
+                      '<span itemprop="name">No link</span></a></td>')
+        + _author_row(
+            '<td><a title="Tom &amp; Jerry" href="/book/show/7-tom">'
+            '<img alt="x" class="bookCover" src="https://images.example/7.jpg?a=1&amp;b=2" />'
+            '</a></td><td><a class="bookTitle" href="/book/show/7-tom">'
+            "<span itemprop='name'>Tom &amp; Jerry (Arc, #1)</span></a>"
+            '<a class="authorName" itemprop="url" href="/author/show/9">'
+            '<span itemprop="name"> Ann &amp; Co </span></a>'
+            "<span class=\"minirating\"> 4.00 avg rating \u2014 1 rating</span></td>"
+        )
+        + _author_row(
+            '<td><a class="bookTitle" itemprop="url" href="/book/show/8.Eight?x=1&amp;y=2">'
+            "\n<span itemprop='name'>Eight <i>Ways</i></span>\n</a></td>"
+        )
+        + "</table></body></html>"
+    )
+    res = server.author_books("1", limit=10)
+    assert res["works"] == [
+        {
+            "book_id": "7",
+            "title": "Tom & Jerry",
+            "author": "Ann & Co",
+            "average_rating": 4.0,
+            "ratings_count": 1,
+            "cover": "https://images.example/7.jpg?a=1&b=2",
+            "url": f"{BASE}/book/show/7-tom",
+        },
+        {
+            "book_id": "8",
+            "title": "Eight Ways",
+            "author": None,
+            "average_rating": None,
+            "ratings_count": None,
+            "cover": None,
+            "url": f"{BASE}/book/show/8.Eight?x=1&y=2",
+        },
+    ]
+    assert res["total_works"] == 1
+    assert res["returned"] == 2
+    assert res["has_more"] is False
+
+
+def test_author_books_fallback_total_is_null_when_the_page_states_none(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/author/list/9"] = _AUTHOR_PAGE.replace("has 61 books on Goodreads", "")
+    res = server.author_books("1", limit=2)
+    assert res["total_works"] is None
+    assert res["returned"] == 2
+
+
+def test_author_books_keeps_graphql_when_it_answers(monkeypatch):
+    """No challenge: the GraphQL result is returned as before, with no note
+    and no page read."""
+    node = {
+        "stats": {"averageRating": 4.2, "ratingsCount": 90},
+        "bestBook": {
+            "legacyId": 7,
+            "title": "Seven",
+            "webUrl": f"{BASE}/book/show/7",
+            "imageUrl": "https://images.example/7.jpg",
+            "primaryContributorEdge": {"node": {"name": "An Author"}},
+        },
+    }
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        return {
+            "getWorksByContributor": {
+                "totalCount": 1,
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+                "edges": [{"node": node}],
+            }
+        }
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the page must not be read when GraphQL answers")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = server.author_books("1", limit=5)
+    assert "note" not in res
+    assert res["total_works"] == 1
+    assert res["returned"] == 1
+    assert res["has_more"] is False
+    assert res["works"] == [
+        {
+            "book_id": "7",
+            "title": "Seven",
+            "author": "An Author",
             "average_rating": 4.2,
             "ratings_count": 90,
             "cover": "https://images.example/7.jpg",

@@ -24,7 +24,7 @@ A **read-only** MCP server for Goodreads — built without the Goodreads API, be
 | `get_book` | `__NEXT_DATA__` via the `.xml` page (stable) — details, cover, ratings histogram, every series membership, review-language breakdown (`review_language_limit`, default 5, max 25); edition `publication_date` and the work's `first_published`, `original_title`, `language`, `isbn` / `isbn13` / `asin`, `author_url` (each null when absent) |
 | `get_reviews` | GraphQL (while Goodreads blocks it, #499: only the first 30 reviews of the `.xml` book page, in default order, with a `note`; a filter, sort, language or search raises `GraphQLBlocked`, and a larger `limit` is cut to that first page, with `has_more` and the `note`) — paginated reader reviews (text, rating, likes, date, spoiler flag, permalink); `limit` default 10, capped at 100; server-side `min_rating` / `max_rating` (1–5, min ≤ max), `sort` (`relevance` default, `newest`, `oldest`), `language` (two-letter code, as in `get_book`'s `review_languages`) and `search` over review text; `exclude_spoilers`; reports `has_more` |
 | `similar_books` | GraphQL (while Goodreads blocks it, #499, the book's similar-books page: about 20 books and a `note`; a block on a later page keeps the books already read, with `has_more` and a `note`) — paginated "readers also enjoyed" recommendations; `limit` up to 100 |
-| `author_books` | GraphQL (raises `GraphQLBlocked` while blocked, #499; a block on a later page keeps the results already read, with `has_more` and a `note`) — paginated author bibliography, ranked by popularity, from any of their books, plus `author_url`; `limit` up to 100 |
+| `author_books` | GraphQL (while Goodreads blocks it, #499, the author's books page: up to `limit` works in one request, small covers and a `note`; a block on a later page keeps the results already read, with `has_more` and a `note`) — paginated author bibliography, ranked by popularity, from any of their books, plus `author_url`; `limit` up to 100 |
 | `series_books` | GraphQL (while blocked, #499: read from the book page and the series page `/series/{id}`, with a `note` and `is_primary` null): paginated series books with reading-order placement; `series_index` (zero-based, in `get_book`'s `series_memberships` order) picks the series; `limit` up to 100 |
 | `get_editions` | GraphQL (raises `GraphQLBlocked` while blocked, #499; a block on a later page keeps the results already read, with `has_more` and a `note`) — paginated editions (format, ISBN, publisher, publication date as `publication_date` YYYY-MM-DD plus raw `publication_time` in epoch ms); `limit` up to 100 |
 | `book_lists` | GraphQL (raises `GraphQLBlocked` while blocked, #499; a block on a later page keeps the results already read, with `has_more` and a `note`) — paginated Listopia lists a book appears on (title, votes, size); `limit` up to 100 |
@@ -46,15 +46,16 @@ The five paginated discovery tools (`similar_books`, `author_books`, `series_boo
 > raises `WAFChallenge` with a clear message instead of a confusing parse error.
 > It has done so for its GraphQL backend since Dec 2026 (#499): `GraphQLBlocked`
 > (a `WAFChallenge`) is raised for every GraphQL query that is challenged. The
-> challenge is intermittent, so each call tries GraphQL again. Three tools
-> (`author_books`, `get_editions` and `book_lists`) fail
+> challenge is intermittent, so each call tries GraphQL again. Two tools
+> (`get_editions` and `book_lists`) fail
 > with it, as does `get_reviews`
 > with a filter, sort, language or search (a `limit` past the first 30
 > reviews is cut to that page), and
 > `popular_books` past the chart page's first ~15 entries is cut to that page.
 > `get_reviews` and `popular_books` read those first pages off the book and
-> chart pages, `series_books` reads the series page and `similar_books` the
-> similar-books page (#505), and their results carry a `note` saying so.
+> chart pages, `series_books` reads the series page, `similar_books` the
+> similar-books page and `author_books` the author's books page (#505), and
+> their results carry a `note` saying so.
 > The review-list page (`/review/list/{uid}`) became login-only in Sep 2026; the
 > client raises `LoginRequired` on a sign-in redirect for the same reason, and
 > `list_shelves` reads the public profile page instead.
