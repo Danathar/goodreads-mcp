@@ -13,7 +13,9 @@ Full guidance: [AGENTS.md](mdc:AGENTS.md). Essentials:
   scrape used only by `list_shelves`.
 - On Next.js book pages, parse `__NEXT_DATA__` / Apollo state, not the markup.
   `list_shelves` is the deliberate exception (shelf names have no structured
-  surface); don't extend scraping beyond it.
+  surface); don't extend scraping beyond it and the AGENTS.md exception:
+  while GraphQL is blocked, `author_books`, `get_editions` and `book_lists` may
+  read page markup.
 - Book HTML pages sit behind an AWS WAF JS challenge (HTTP 202) — fetch them
   via the `.xml`-suffixed path.
 - Never hardcode the GraphQL key or endpoint; `client.graphql_config` resolves

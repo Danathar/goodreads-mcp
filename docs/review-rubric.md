@@ -24,7 +24,9 @@ This is where this project actually breaks, so it gets the most weight.
       is WAF-gated and returns HTTP 202, which `raise_for_status()` won't catch.)
 - [ ] `__NEXT_DATA__` / Apollo state parsed rather than markup — except
       `list_shelves`, which scrapes HTML because shelf names have no
-      structured surface.
+      structured surface, and `author_books`, `get_editions` and `book_lists`,
+      which may read page markup while GraphQL is blocked, under the exception
+      in [AGENTS.md](../AGENTS.md).
 - [ ] No hardcoded GraphQL key or endpoint. Both are resolved at runtime so
       rotations self-heal.
 - [ ] Book ids handled in slug form (`11870085-the-fault-in-our-stars`), not
