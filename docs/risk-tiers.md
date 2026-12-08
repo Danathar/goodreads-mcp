@@ -35,7 +35,8 @@ Covers: new or changed `@mcp.tool` functions; `_MAX_*` / `_PAGE_SIZE` caps;
 `.github/rulesets/**`; `.claude/settings.json`; `.claude/hooks/**`.
 
 **Required:**
-- `pytest -q` passing, coverage gate satisfied
+- `pytest -q` passing, coverage gate satisfied, every branch outcome in
+  `goodreads_mcp/` taken by a test or carrying the no-branch pragma (see AGENTS.md, Testing)
 - Return-shape changes noted in `README.md` and the `server.py` docstring list
 - Version bumps applied to `pyproject.toml` **and** `manifest.json` together,
   in the release pull request opened from the branch the `prepare` run pushes. The version is CalVer

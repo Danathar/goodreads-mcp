@@ -23,14 +23,20 @@ So both steps are **run**, with the reader and runner in
 and the floor interpreter were asked to do, and the gate step for real, with
 pytest collecting one passing test that touches nothing in the package, which
 must fail on coverage alone.
+
+The branch-outcome step is run too, against a report holding one untaken
+outcome, which it must fail on; it must also come after the gate step, which
+writes that report.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 import tomllib
 
@@ -173,3 +179,31 @@ def test_the_gate_step_fails_a_run_that_covers_too_little(tmp_path: Path):
         "--cov-fail-under does nothing unless --cov starts the measurement\n" + result.stdout
     )
     assert re.search(r"Required test coverage of \d+(\.\d+)?% not reached", result.stdout), result.stdout
+
+
+# --------------------------------------------------------------------------
+# The branch-outcome step
+# --------------------------------------------------------------------------
+
+_BRANCH_STEP = "Check every branch outcome is taken by a test"
+
+
+def test_the_branch_check_runs_after_the_gate_that_writes_its_report():
+    names = [step.name for step in _WORKFLOW.steps]
+    assert names.index(_GATE_STEP) < names.index(_BRANCH_STEP), names
+    assert "--cov-report=json" in _gate_flags(), "the gate step writes no coverage.json to check"
+
+
+def test_the_branch_step_fails_on_an_outcome_no_test_takes(tmp_path: Path):
+    """Run the step as written against a report holding one untaken outcome."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _workflow_steps.write_stub(bin_dir, "python", f'exec "{sys.executable}" "$@"\n')
+    work = tmp_path / "work"
+    (work / "scripts").mkdir(parents=True)
+    shutil.copy(_ROOT / "scripts" / "check_branch_coverage.py", work / "scripts")
+    report = {"meta": {"branch_coverage": True}, "files": {"a.py": {"missing_branches": [[3, 5]]}}}
+    (work / "coverage.json").write_text(json.dumps(report), encoding="utf-8")
+    result = _workflow_steps.run(_WORKFLOW.body(_BRANCH_STEP), work, path_dirs=[bin_dir])
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "a.py: 3->5" in result.stdout, result.stdout
