@@ -44,10 +44,11 @@ null in that fallback (the page does not say). Tests:
 
 **Watch:**
 - Still blocked, with these Rails HTML pages (200, no challenge on
-  2026-12-06) as candidates: `similar_books` (`/book/similar/{work_id}`),
-  `author_books` (`/author/list/{author_id}`), `get_editions`
-  (`/work/editions/{work_id}`), `book_lists` (`/list/book/{work_id}`). The
-  `.xml` book page gives the work and author legacy ids and the series URL.
+  2026-12-06) as candidates: `author_books` (`/author/list/{author_id}`),
+  `get_editions` (`/work/editions/{work_id}`), `book_lists`
+  (`/list/book/{work_id}`). The `.xml` book page gives the work and author
+  legacy ids and the series URL. `similar_books` now reads
+  `/book/similar/{work_id}` (#505, PR #513).
 - Filtered, sorted, searched or paged reviews have no route found.
 - The live tests for those tools and `test_graphql_config_resolves_live`
   stay red until then.

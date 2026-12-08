@@ -5,7 +5,7 @@ Tools (all public data, no auth):
     search_books        JSON autocomplete endpoint
     get_book            __NEXT_DATA__ / Apollo state on book pages (.xml path)
     get_reviews         paginated reviews via the AppSync GraphQL backend
-    similar_books       "readers also enjoyed" (GraphQL)
+    similar_books       "readers also enjoyed" (GraphQL, or the similar-books page)
     author_books        an author's bibliography (GraphQL)
     series_books        books in a series, with reading order (GraphQL)
     get_editions        published editions: formats/ISBNs (GraphQL)
@@ -404,7 +404,7 @@ _REVIEW_LANGUAGE_RE = re.compile(r"[a-z]{2}(?:-[A-Za-z]{2,4})?")
 _Q_BOOK_IDS = (
     "query($id: Int!){ getBookByLegacyId(legacyId:$id){"
     " id legacyId titleComplete title"
-    " work{ id }"
+    " work{ id legacyId }"
     " primaryContributorEdge{ node{ id name webUrl } }"
     " bookSeries{ series{ id title webUrl } } } }"
 )
@@ -549,13 +549,16 @@ def _paginated_graphql_edges(
     connection_name: str,
     variables: dict[str, Any],
     limit: int,
+    on_next_page: Callable[[], None] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, int | None]:
     """Collect a bounded number of edges from a GraphQL connection.
 
     Returns ``(edges, has_more, total_count)``; every returned edge has a
     ``node``. Null edges and edges whose node is null are skipped and not
     counted. Every supported discovery connection uses Goodreads' standard
-    PaginationInput and PageInfo shapes.
+    PaginationInput and PageInfo shapes. ``on_next_page`` is called for each
+    page that names a next one, so a caller keeps that fact if a later request
+    raises.
     """
     want = _validate_discovery_limit(limit)
     if want == 0:
@@ -581,6 +584,8 @@ def _paginated_graphql_edges(
     for connection, next_token in _walk_connection(fetch_page, _MAX_DISCOVERY_PAGES):
         if total_count is None:
             total_count = connection.get("totalCount")
+        if next_token and on_next_page:
+            on_next_page()
 
         raw_edges = connection.get("edges") or []
         page_edges = [e for e in raw_edges if e and e.get("node")]
@@ -646,6 +651,7 @@ def _book_ids(book: dict[str, Any]) -> dict[str, Any]:
         "title": book.get("titleComplete") or book.get("title"),
         "book_kca": book.get("id"),
         "work_kca": (book.get("work") or {}).get("id"),
+        "work_legacy_id": _book_id((book.get("work") or {}).get("legacyId")),
         "contributor_kca": contributor.get("id"),
         "contributor_name": contributor.get("name"),
         "contributor_url": contributor.get("webUrl"),
@@ -1080,21 +1086,98 @@ def similar_books(book_id: str, limit: int = 10) -> dict[str, Any]:
     get_book or get_reviews. Results paginate in batches and limit is capped
     at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises GraphQLBlocked.
+    While Goodreads blocks its GraphQL backend (#499), the books come from
+    the book's "similar books" page instead (about 20, in the page's order)
+    and the result carries a 'note' saying so.
     """
     _validate_discovery_limit(limit)
-    ids = _resolve_book_ids(book_id)
-    edges, has_more, _ = _paginated_graphql_edges(
-        _Q_SIMILAR, "getSimilarBooks", {"id": ids["book_kca"]}, limit
-    )
-    books = [_book_summary(e["node"]) for e in edges]
+    try:
+        ids = _resolve_book_ids(book_id)
+    except GraphQLBlocked:
+        # The book page still gives the work id the similar page is keyed
+        # on (#499).
+        ids = _book_ids_from_page(book_id)
+    more_pages: list[bool] = []
+    try:
+        edges, has_more, _ = _paginated_graphql_edges(
+            _Q_SIMILAR,
+            "getSimilarBooks",
+            {"id": ids["book_kca"]},
+            limit,
+            on_next_page=lambda: more_pages.append(True),
+        )
+    except GraphQLBlocked:
+        books, has_more = _similar_page_books(ids, limit)
+        # A later page was challenged: GraphQL had already said there are
+        # more books than the ones it sent.
+        has_more = has_more or bool(more_pages)
+        blocked = True
+    else:
+        books = [_book_summary(e["node"]) for e in edges]
+        blocked = False
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
         "returned": len(books),
         "has_more": has_more,
         "similar": books,
+        **({"note": _SIMILAR_BLOCKED_NOTE} if blocked else {}),
     }
+
+
+_SIMILAR_BLOCKED_NOTE = (
+    "Goodreads now blocks the recommendations backend for this server "
+    "(#499), so these books were read from the book's similar-books page, "
+    "in its order. The page lists about 20 books, so Goodreads may know "
+    "more than were returned."
+)
+
+
+def _similar_page_books(
+    ids: dict[str, Any], limit: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """``(books, has_more)`` for `similar_books`, read off the page
+    `/book/similar/{work_id}` while Goodreads blocks GraphQL (#499, #505).
+
+    The page is a Rails page with no `__NEXT_DATA__`; its `SimilarBooksList`
+    components carry each book's props. The first holds the book the page is
+    about, so any entry of the requested work is left out; the rest are the
+    recommendations, the top few first. The page does not say how many the
+    recommendation graph holds, so `has_more` here is true only when books
+    were left unread. A book with no work id raises the block; a page with no
+    list raises ValueError, which must not read as "no similar books".
+    """
+    work_id = ids.get("work_legacy_id")
+    if not work_id:
+        raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
+    path = f"/book/similar/{work_id}"
+    lists = gr.parse_react_props(gr.get(path).text, "SimilarBooksList")
+    if not lists:
+        raise ValueError(f"No similar-books list on the page {path!r}.")
+    books: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for props in lists:
+        for item in props.get("similarBooks") or []:
+            book = (item or {}).get("book") or {}
+            bid = _book_id(book.get("bookId"))
+            if not bid or bid in seen or _book_id(book.get("workId")) == work_id:
+                continue
+            seen.add(bid)
+            author = book.get("author") or {}
+            book_url = book.get("bookUrl")
+            books.append(
+                {
+                    "book_id": bid,
+                    "title": book.get("bookTitleBare") or book.get("title"),
+                    "author": author.get("name"),
+                    "average_rating": parse_rating(book.get("avgRating")),
+                    "ratings_count": book.get("ratingsCount"),
+                    "cover": book.get("imageUrl"),
+                    "url": BASE + book_url if book_url else None,
+                }
+            )
+    want = _validate_discovery_limit(limit)
+    return books[:want], len(books) > want
 
 
 @mcp.tool(annotations=_READ_ONLY)
