@@ -55,6 +55,7 @@ from .client import (
     GraphQLError,
     LoginRequired,
     ToolCall,
+    WAFChallenge,
     is_rate_limited,
     parse_rating,
 )
@@ -1257,7 +1258,9 @@ def series_books(
     the series page instead (up to 100, in the page's order) and the result
     carries a 'note' saying so; 'is_primary' is null there, because the page
     does not say which entries are main-sequence works. When a later page is
-    blocked, the books also come from the series page.
+    blocked, the books also come from the series page; if that page cannot be
+    read, the books already read are returned, with 'has_more' true and a
+    'note'.
     """
     _validate_discovery_limit(limit)
     if series_index < 0:
@@ -1282,6 +1285,9 @@ def series_books(
             f"{len(memberships)} series membership(s)."
         )
     selected_series = memberships[series_index]
+    edges: list[dict[str, Any]] = []
+    cut_short = False
+    page: tuple[list[dict[str, Any]], bool] | None = None
     try:
         edges, has_more, _, cut_short = _paginated_graphql_edges(
             _Q_SERIES,
@@ -1291,18 +1297,24 @@ def series_books(
             },
             limit,
         )
-        blocked = cut_short
     except GraphQLBlocked:
-        blocked = True
-    if blocked:
+        page = _series_page_books(selected_series, limit)
+    if cut_short:
         # The series page lists up to 100 works, as many as `limit` allows,
         # so it answers the whole call (#505). That is why a block on a later
         # page also reads it, where the other discovery tools keep the works
         # already read (the rule in `_paginated_graphql_edges`, #514): the
         # page gives every work the call can ask for, the cut-short walk
-        # only some.
-        books, has_more = _series_page_books(selected_series, limit)
+        # only some. If the page cannot be read, those works still stand.
+        try:
+            page = _series_page_books(selected_series, limit)
+        except (WAFChallenge, LoginRequired, httpx.HTTPError, ValueError):
+            pass
+    if page is not None:
+        books, has_more = page
+        note: str | None = _SERIES_BLOCKED_NOTE
     else:
+        note = _CUT_SHORT_NOTE if cut_short else None
         books = []
         for e in edges:
             summary = _work_summary(e["node"])
@@ -1317,7 +1329,7 @@ def series_books(
         "returned": len(books),
         "has_more": has_more,
         "books": books,
-        **({"note": _SERIES_BLOCKED_NOTE} if blocked else {}),
+        **({"note": note} if note else {}),
     }
 
 

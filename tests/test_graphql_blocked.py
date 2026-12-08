@@ -914,7 +914,7 @@ def _two_page_graphql(connection: str, *, second_blocked: bool):
             return {
                 connection: {
                     "pageInfo": {"hasNextPage": True, "nextPageToken": "2"},
-                    "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
+                    "edges": [{"node": {"legacyId": 7, "title": "Seven", "bestBook": {"title": "Seven"}}}],
                 }
             }
         if second_blocked:
@@ -996,6 +996,82 @@ def test_series_books_reads_the_series_page_when_a_later_page_is_challenged(
     assert res["has_more"] is False
     assert res["note"] == server._SERIES_BLOCKED_NOTE
     assert sent == [("GET", "/series/73758")]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [None, "<html></html>", httpx.ConnectError("down")],
+    ids=["http-error", "no-series-list", "transport-error"],
+)
+def test_series_books_keeps_what_was_read_when_the_series_page_fails(
+    monkeypatch, page
+):
+    graphql, _ = _two_page_graphql("getWorksForSeries", second_blocked=True)
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        if isinstance(page, Exception):
+            raise page
+        request = httpx.Request("GET", f"{BASE}{url}")
+        response = httpx.Response(
+            404 if page is None else 200, text=page or "", request=request
+        )
+        response.raise_for_status()
+        return response
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", get)
+    res = server.series_books("1", limit=100)
+    assert res["returned"] == 1
+    assert [book["title"] for book in res["books"]] == ["Seven"]
+    assert res["has_more"] is True
+    assert res["note"] == server._CUT_SHORT_NOTE
+
+
+@pytest.mark.parametrize(
+    "error",
+    [server.WAFChallenge("challenged"), server.LoginRequired("sign in")],
+    ids=["waf", "login"],
+)
+def test_series_books_keeps_what_was_read_when_the_series_page_is_walled(
+    monkeypatch, error
+):
+    graphql, _ = _two_page_graphql("getWorksForSeries", second_blocked=True)
+
+    def get(url: str, **kwargs: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", get)
+    res = server.series_books("1", limit=100)
+    assert res["returned"] == 1
+    assert res["note"] == server._CUT_SHORT_NOTE
+
+
+def test_series_books_keeps_what_was_read_when_the_series_has_no_page_link(
+    monkeypatch,
+):
+    graphql, _ = _two_page_graphql("getWorksForSeries", second_blocked=True)
+    ids = server._book_ids(_IDS_LOOKUP["getBookByLegacyId"])
+    ids["series_memberships"][0]["url"] = None
+    monkeypatch.setattr(server, "_book_ids_or_page", lambda book_id: ids)
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.series_books("1", limit=100)
+    assert res["returned"] == 1
+    assert res["has_more"] is True
+    assert res["note"] == server._CUT_SHORT_NOTE
+
+
+def test_a_page_with_no_edges_is_read_as_empty(monkeypatch):
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        return {"conn": {"pageInfo": {"hasNextPage": False}}}
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    assert server._paginated_graphql_edges("Q", "conn", {}, 5) == (
+        [],
+        False,
+        None,
+        False,
+    )
 
 
 def test_series_books_keeps_both_graphql_pages_when_neither_is_challenged(monkeypatch):

@@ -97,7 +97,8 @@ In rough order of robustness:
    one rule for every paginated tool (#514): the items already read stand,
    `has_more` is true and the result carries a `note`.
    `_paginated_graphql_edges` applies it; `series_books` alone reads its
-   series page instead, since that page covers the whole `limit`. A new page
+   series page instead, since that page covers the whole `limit`, and keeps
+   the items already read only if that page cannot be read. A new page
    route starts from `_book_ids_or_page`.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
