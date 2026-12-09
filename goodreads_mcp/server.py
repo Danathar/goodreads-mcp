@@ -8,7 +8,7 @@ Tools (all public data, no auth):
     similar_books       "readers also enjoyed" (GraphQL, or the similar-books page)
     author_books        an author's bibliography (GraphQL, or the author's books page)
     series_books        books in a series, with reading order (GraphQL)
-    get_editions        published editions: formats/ISBNs (GraphQL)
+    get_editions        published editions: formats/ISBNs (GraphQL, or the editions page)
     book_lists          Listopia lists a book appears on (GraphQL)
     popular_books       most popular books by release year/month (GraphQL)
     compare_books       rank several books by rating + polarization
@@ -1506,34 +1506,43 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
     Useful for "which edition / format / ISBN" questions. Results paginate in
     batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises
-    GraphQLBlocked. When only a later page is blocked, the editions already
-    read are returned, with 'has_more' true and a 'note'.
+    While Goodreads blocks its GraphQL backend (#499), the editions come from
+    the book's editions page instead (one request, in the page's order, with
+    small cover thumbnails and titles as the page shows them) and the result
+    carries a 'note' saying so. When only a later page is blocked, the
+    editions already read are returned, with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
-    ids = _resolve_book_ids(book_id)
-    edges, has_more, total_count, cut_short = _paginated_graphql_edges(
-        _Q_EDITIONS, "getEditions", {"id": ids["work_kca"]}, limit
-    )
-    editions = []
-    for e in edges:
-        node = e["node"]
-        details = node.get("details") or {}
-        editions.append(
-            {
-                "book_id": _book_id(node.get("legacyId")),
-                "title": node.get("title"),
-                "cover": node.get("imageUrl"),
-                "format": details.get("format"),
-                "publisher": details.get("publisher"),
-                "publication_time": details.get("publicationTime"),
-                "publication_date": _ms_to_iso(details.get("publicationTime")),
-                "isbn13": details.get("isbn13"),
-                "pages": details.get("numPages"),
-                "language": (details.get("language") or {}).get("name"),
-                "url": node.get("webUrl"),
-            }
+    # The book page still gives the work id the editions page is keyed on.
+    ids = _book_ids_or_page(book_id)
+    try:
+        edges, has_more, total_count, cut_short = _paginated_graphql_edges(
+            _Q_EDITIONS, "getEditions", {"id": ids["work_kca"]}, limit
         )
+    except GraphQLBlocked:
+        editions, has_more, total_count = _editions_page_editions(ids, limit)
+        note: str | None = _EDITIONS_BLOCKED_NOTE
+    else:
+        editions = []
+        for e in edges:
+            node = e["node"]
+            details = node.get("details") or {}
+            editions.append(
+                {
+                    "book_id": _book_id(node.get("legacyId")),
+                    "title": node.get("title"),
+                    "cover": node.get("imageUrl"),
+                    "format": details.get("format"),
+                    "publisher": details.get("publisher"),
+                    "publication_time": details.get("publicationTime"),
+                    "publication_date": _ms_to_iso(details.get("publicationTime")),
+                    "isbn13": details.get("isbn13"),
+                    "pages": details.get("numPages"),
+                    "language": (details.get("language") or {}).get("name"),
+                    "url": node.get("webUrl"),
+                }
+            )
+        note = _CUT_SHORT_NOTE if cut_short else None
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
@@ -1541,8 +1550,146 @@ def get_editions(book_id: str, limit: int = 20) -> dict[str, Any]:
         "returned": len(editions),
         "has_more": has_more,
         "editions": editions,
-        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
+        **({"note": note} if note else {}),
     }
+
+
+_EDITIONS_BLOCKED_NOTE = (
+    "Goodreads now blocks the editions backend for this server (#499), so "
+    "these editions were read from the book's editions page, in its order. "
+    "'title' is the page's title, with the series; 'cover' is the page's "
+    "small thumbnail; 'publication_time' is null, and 'publication_date' is "
+    "null unless the page gives the full day."
+)
+
+# The editions page `/work/editions/{work_id}` is legacy Rails markup with no
+# embedded JSON for its editions (#505), so `_editions_page_editions` reads the
+# markup: the exception AGENTS.md allows for this tool, `author_books` and
+# `book_lists` only. Each edition is an `elementList` block.
+_EDITION_SPLIT_RE = re.compile(r'<div class="elementList\b[^"]*">')
+_EDITION_LINK_RE = re.compile(
+    r'<a\b[^>]*\bclass="bookTitle"[^>]*\bhref="(/book/show/(\d+)[^"]*)"[^>]*>(.*?)</a>',
+    re.S,
+)
+_EDITION_COVER_RE = re.compile(
+    r'<div class="leftAlignedImage"[^>]*>\s*<a\b[^>]*>\s*<img\b[^>]*\bsrc="([^"]+)"'
+)
+# The rows above "more details": the title, then "Published <date> by
+# <publisher>" and "[<edition>, ]<format>[, <n> pages]", either one may be
+# missing.
+_EDITION_ROW_RE = re.compile(r'<div class="dataRow">(.*?)</div>', re.S)
+_EDITION_PUBLISHED_RE = re.compile(
+    r"^(?:Published|Expected publication)\b\s*(.*?)\s*(?:\bby\s+(.+))?$"
+)
+_EDITION_DAY_RE = re.compile(r"^([A-Za-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})$")
+_EDITION_PAGES_RE = re.compile(r"^(\d+)\s+pages?$")
+_EDITION_ISBN13_RE = re.compile(r"\d{13}\b")
+_MONTHS = (
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+)
+_EDITIONS_TOTAL_RE = re.compile(r"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)")
+# A later page is a live "next" link; the last page has a disabled <span>.
+_EDITIONS_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
+
+
+def _edition_field(item: str, label: str) -> str | None:
+    """The text of the "more details" value labelled `label`, or None."""
+    match = re.search(
+        r'<div class="dataTitle">\s*'
+        + re.escape(label)
+        + r'\s*</div>\s*<div class="dataValue">(.*?)</div>',
+        item,
+        re.S,
+    )
+    return (_clean_text(match.group(1)) or None) if match else None
+
+
+def _edition_day(text: str) -> str | None:
+    """"October 14th 2008" -> "2008-10-14"; a year or month alone is None."""
+    match = _EDITION_DAY_RE.match(text)
+    if not match or match.group(1).lower() not in _MONTHS:
+        return None
+    month = _MONTHS.index(match.group(1).lower()) + 1
+    try:
+        day = datetime(int(match.group(3)), month, int(match.group(2)))
+    except ValueError:
+        return None
+    return day.date().isoformat()
+
+
+def _editions_page_editions(
+    ids: dict[str, Any], limit: int
+) -> tuple[list[dict[str, Any]], bool, int | None]:
+    """``(editions, has_more, total_editions)`` for `get_editions`, read off
+    the editions page `/work/editions/{work_id}` while Goodreads blocks
+    GraphQL (#499, #505).
+
+    One request asks the page for `limit` editions (``per_page``), so a call
+    never walks pages. `has_more` is true when the page links a next page or
+    holds more editions than asked for. The total is the count the page's
+    "Showing" line states, or None. A book with no work id raises the block;
+    a page with no editions raises ValueError, which must not read as a book
+    with no editions.
+    """
+    work_id = ids.get("work_legacy_id")
+    if not work_id:
+        raise GraphQLBlocked(GRAPHQL_BLOCKED_MESSAGE)
+    want = _validate_discovery_limit(limit)
+    path = f"/work/editions/{work_id}"
+    page = gr.get(path, params={"per_page": want}).text
+    editions: list[dict[str, Any]] = []
+    for item in _EDITION_SPLIT_RE.split(page)[1:]:
+        link = _EDITION_LINK_RE.search(item)
+        if not link:
+            continue
+        href, legacy_id, label = link.groups()
+        fmt: str | None = None
+        publisher: str | None = None
+        day: str | None = None
+        pages: int | None = None
+        for row in _EDITION_ROW_RE.findall(item.split('<div class="moreDetails')[0]):
+            if 'class="bookTitle"' in row:
+                continue
+            text = _clean_text(row)
+            published = _EDITION_PUBLISHED_RE.match(text)
+            if published:
+                day = _edition_day(published.group(1))
+                publisher = published.group(2) or None
+                continue
+            parts = [p.strip() for p in text.split(",") if p.strip()]
+            count = _EDITION_PAGES_RE.match(parts[-1]) if parts else None
+            if count:
+                pages = int(count.group(1))
+                parts.pop()
+            fmt = parts[-1] if parts else None
+        isbn = _EDITION_ISBN13_RE.match(_edition_field(item, "ISBN:") or "")
+        cover = _EDITION_COVER_RE.search(item)
+        editions.append(
+            {
+                "book_id": legacy_id,
+                "title": _clean_text(label),
+                "cover": html_mod.unescape(cover.group(1)) if cover else None,
+                "format": fmt,
+                "publisher": publisher,
+                "publication_time": None,
+                "publication_date": day,
+                "isbn13": isbn.group(0) if isbn else None,
+                "pages": pages,
+                "language": _edition_field(item, "Edition language:"),
+                "url": BASE + html_mod.unescape(href),
+            }
+        )
+    # No blocks, or blocks with no readable title link: the layout changed.
+    if not editions:
+        raise ValueError(f"No editions list on the editions page {path!r}.")
+    total = _EDITIONS_TOTAL_RE.search(page)
+    has_more = len(editions) > want or bool(_EDITIONS_NEXT_PAGE_RE.search(page))
+    return (
+        editions[:want],
+        has_more,
+        int(total.group(1).replace(",", "")) if total else None,
+    )
 
 
 @mcp.tool(annotations=_READ_ONLY)
