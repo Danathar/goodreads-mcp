@@ -1701,33 +1701,100 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
     and a 'url'. Good for "what kind of book is this / what's it grouped with"
     and for discovery. Results paginate in batches and limit is capped at 100.
 
-    While Goodreads blocks its GraphQL backend (#499), this raises
-    GraphQLBlocked. When only a later page is blocked, the lists already read
-    are returned, with 'has_more' true and a 'note'.
+    While Goodreads blocks its GraphQL backend (#499), the lists come from
+    the book's lists page instead (one request: at most the 30 lists that
+    page shows, in its order) and the result carries a 'note' saying so.
+    When only a later page is blocked, the lists already read are returned,
+    with 'has_more' true and a 'note'.
     """
     _validate_discovery_limit(limit)
-    ids = _resolve_book_ids(book_id)
-    edges, has_more, _, cut_short = _paginated_graphql_edges(
-        _Q_BOOK_LISTS, "getBookListsOfBook", {"id": ids["book_kca"]}, limit
-    )
-    lists = [
-        {
-            "list_id": (n := e["node"]).get("legacyId"),
-            "title": n.get("title"),
-            "votes": n.get("userListVotesCount"),
-            "books_count": n.get("listBooksCount"),
-            "url": n.get("webUrl"),
-        }
-        for e in edges
-    ]
+    # The book page still gives the book id the lists page is keyed on.
+    ids = _book_ids_or_page(book_id)
+    try:
+        edges, has_more, _, cut_short = _paginated_graphql_edges(
+            _Q_BOOK_LISTS, "getBookListsOfBook", {"id": ids["book_kca"]}, limit
+        )
+    except GraphQLBlocked:
+        lists, has_more = _lists_page_lists(ids, limit)
+        note: str | None = _BOOK_LISTS_BLOCKED_NOTE
+    else:
+        lists = [
+            {
+                "list_id": (n := e["node"]).get("legacyId"),
+                "title": n.get("title"),
+                "votes": n.get("userListVotesCount"),
+                "books_count": n.get("listBooksCount"),
+                "url": n.get("webUrl"),
+            }
+            for e in edges
+        ]
+        note = _CUT_SHORT_NOTE if cut_short else None
     return {
         "book_id": ids["legacy_id"],
         "title": ids["title"],
         "returned": len(lists),
         "has_more": has_more,
         "lists": lists,
-        **({"note": _CUT_SHORT_NOTE} if cut_short else {}),
+        **({"note": note} if note else {}),
     }
+
+
+_BOOK_LISTS_BLOCKED_NOTE = (
+    "Goodreads now blocks the lists backend for this server (#499), so these "
+    "lists were read from the book's lists page, in its order: at most the "
+    "30 lists that page shows. 'votes' is the number of voters the page shows."
+)
+
+# The lists page `/list/book/{book_id}` (the book id, not the work id) is
+# legacy Rails markup with no embedded JSON for its lists (#505), so
+# `_lists_page_lists` reads the markup: the exception AGENTS.md allows for
+# this tool, `author_books` and `get_editions` only. Each list is a `cell`
+# block. The page ignores `per_page` and shows 30 lists.
+_LIST_SPLIT_RE = re.compile(r'<div class="cell">')
+_LIST_LINK_RE = re.compile(
+    r'<a\b[^>]*\bclass="listTitle"[^>]*\bhref="(/list/show/(\d+)[^"#]*)[^"]*"[^>]*>(.*?)</a>',
+    re.S,
+)
+_LIST_BOOKS_RE = re.compile(r"out of\s+([\d,]+)\s+books?\b")
+_LIST_VOTERS_RE = re.compile(r"([\d,]+)\s+voters?\b")
+
+
+def _lists_page_lists(
+    ids: dict[str, Any], limit: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """``(lists, has_more)`` for `book_lists`, read off the lists page
+    `/list/book/{book_id}` while Goodreads blocks GraphQL (#499, #505).
+
+    One request, never a walk: the page shows 30 lists whatever is asked.
+    `has_more` is true when the page links a next page or holds more lists
+    than asked for. A page with no lists raises ValueError, which must not
+    read as a book on no lists.
+    """
+    want = _validate_discovery_limit(limit)
+    path = f"/list/book/{ids['legacy_id']}"
+    page = gr.get(path).text
+    lists: list[dict[str, Any]] = []
+    for cell in _LIST_SPLIT_RE.split(page)[1:]:
+        link = _LIST_LINK_RE.search(cell)
+        if not link:
+            continue
+        href, list_id, label = link.groups()
+        books = _LIST_BOOKS_RE.search(cell)
+        voters = _LIST_VOTERS_RE.search(cell)
+        lists.append(
+            {
+                "list_id": int(list_id),
+                "title": _clean_text(label),
+                "votes": int(voters.group(1).replace(",", "")) if voters else None,
+                "books_count": int(books.group(1).replace(",", "")) if books else None,
+                "url": BASE + html_mod.unescape(href),
+            }
+        )
+    # No cells, or cells with no readable list link: the layout changed.
+    if not lists:
+        raise ValueError(f"No lists on the lists page {path!r}.")
+    has_more = len(lists) > want or bool(_EDITIONS_NEXT_PAGE_RE.search(page))
+    return lists[:want], has_more
 
 
 @mcp.tool(annotations=_READ_ONLY)
