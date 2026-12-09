@@ -24,6 +24,9 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
 * `get_editions` reads the editions page `/work/editions/{work_id}` (#505)
   the same way: that page embeds no JSON for its editions either, so it reads
   the markup under the same exception (fixture saved from the live page).
+* `book_lists` reads the book's lists page `/list/book/{book_id}` (#505), the
+  book id and not the work id, the same way: the markup, under the same
+  exception (fixture saved from the live page).
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
@@ -79,6 +82,12 @@ _AUTHOR_PAGE = (
 # from Goodreads on 2026-12-08 (#505).
 _EDITIONS_PAGE = (
     Path(__file__).parent / "fixtures" / "editions-2792775.html"
+).read_text(encoding="utf-8")
+
+# The Hunger Games lists page (book 2767052), 30 lists a page, saved from
+# Goodreads on 2026-12-09 (#505).
+_LISTS_PAGE = (
+    Path(__file__).parent / "fixtures" / "list-book-2767052.html"
 ).read_text(encoding="utf-8")
 
 
@@ -679,9 +688,175 @@ def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
     assert "note" not in res
 
 
-def test_book_lists_raises_the_block(blocked):
-    with pytest.raises(GraphQLBlocked, match="now blocks"):
+# ------------------------------------------------------------- book_lists
+
+
+def test_book_lists_falls_back_to_the_lists_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = _LISTS_PAGE
+    res = server.book_lists("1", limit=100)
+    assert res["book_id"] == "1"
+    assert res["title"] == "A Book: Complete"
+    assert res["returned"] == 30
+    # The page links a next page, so more lists follow.
+    assert res["has_more"] is True
+    assert res["note"] == server._BOOK_LISTS_BLOCKED_NOTE
+    assert "#499" in res["note"]
+    assert res["lists"][0] == {
+        "list_id": 1,
+        "title": "Best Books Ever",
+        "votes": 300030,
+        "books_count": 80459,
+        "url": f"{BASE}/list/show/1.Best_Books_Ever",
+    }
+    by_id = {lst["list_id"]: lst for lst in res["lists"]}
+    # Entities are decoded.
+    assert by_id[3]["title"] == "Best Science Fiction & Fantasy Books"
+    assert res["lists"][-1] == {
+        "list_id": 4960,
+        "title": "Best Dystopian Books for Teens",
+        "votes": 2167,
+        "books_count": 560,
+        "url": f"{BASE}/list/show/4960.Best_Dystopian_Books_for_Teens",
+    }
+    assert all(
+        lst["title"] and lst["votes"] and lst["books_count"] for lst in res["lists"]
+    )
+    # The lookup is challenged, the book page gives the book, the lists
+    # query is tried (and challenged) on its own, then the lists page, keyed
+    # on the book id.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+        ("GET", "/list/book/1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("limit", "next_page", "returned", "has_more"),
+    [
+        pytest.param(5, True, 5, True, id="stopped-with-a-next-page"),
+        pytest.param(5, False, 5, True, id="stopped-with-lists-left-on-the-page"),
+        pytest.param(30, False, 30, False, id="stopped-on-the-last-list"),
+        pytest.param(100, False, 30, False, id="fewer-than-asked-for"),
+    ],
+)
+def test_book_lists_fallback_has_more_only_when_lists_are_left(
+    blocked, limit, next_page, returned, has_more
+):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = _LISTS_PAGE if next_page else _no_next_page(_LISTS_PAGE)
+    res = server.book_lists("1", limit=limit)
+    assert res["returned"] == returned
+    assert len(res["lists"]) == returned
+    assert res["lists"][0]["list_id"] == 1
+    assert res["has_more"] is has_more
+    # One request, never a walk.
+    assert [s for s in sent if s[1].startswith("/list/")] == [("GET", "/list/book/1")]
+
+
+def test_book_lists_falls_back_when_only_the_lists_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered; the lists POST was challenged."""
+    _, pages, sent = blocked
+    pages["/list/book/1"] = _LISTS_PAGE
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.book_lists("1", limit=3)
+    assert res["title"] == "A Book"
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert res["note"] == server._BOOK_LISTS_BLOCKED_NOTE
+    assert sent == [("GET", "/list/book/1")]
+
+
+def test_book_lists_on_a_page_without_lists_raises(blocked):
+    """No lists on the page is not "this book is on no lists"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = "<html><body>Nothing here</body></html>"
+    with pytest.raises(ValueError, match="No lists on the lists page '/list/book/1'"):
         server.book_lists("1")
+
+
+def test_book_lists_on_a_page_with_unreadable_cells_raises(blocked):
+    """Cells whose list link no longer matches are not "no lists" either."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = _LISTS_PAGE.replace(
+        'class="listTitle"', 'class="listTitle extra"'
+    )
+    with pytest.raises(ValueError, match="No lists on the lists page"):
+        server.book_lists("1")
+
+
+def test_book_lists_fallback_reads_bare_cells_with_nulls(blocked):
+    """A cell with no list link is not a list; a list with no book or voter
+    count still is one, with nulls. One voter and one book read as such."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = (
+        "<html><body>"
+        '<div class="cell"><div class="listImgs"></div>No link</div>'
+        '<div class="cell"><a class="listTitle" href="/list/show/7">Seven &amp; Co</a>'
+        '<br /><div class="listFullDetails"></div></div>'
+        '<div class="cell"><a class="listTitle" href="/list/show/8.Eight#1">Eight</a>'
+        '<br /><div class="listFullDetails">1st out of 1 book &mdash; 1 voter</div></div>'
+        "</body></html>"
+    )
+    res = server.book_lists("1", limit=10)
+    assert res["lists"] == [
+        {
+            "list_id": 7,
+            "title": "Seven & Co",
+            "votes": None,
+            "books_count": None,
+            "url": f"{BASE}/list/show/7",
+        },
+        {
+            "list_id": 8,
+            "title": "Eight",
+            "votes": 1,
+            "books_count": 1,
+            "url": f"{BASE}/list/show/8.Eight",
+        },
+    ]
+    assert res["has_more"] is False
+
+
+def test_book_lists_keeps_graphql_when_it_answers(monkeypatch):
+    """No challenge: the GraphQL result is returned as before, with no note
+    and no page read."""
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        return {
+            "getBookListsOfBook": {
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+                "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
+            }
+        }
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the page must not be read when GraphQL answers")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = server.book_lists("1", limit=5)
+    assert "note" not in res
+    assert res["returned"] == 1
+    assert res["has_more"] is False
+    assert res["lists"][0]["list_id"] == 7
 
 
 # ---------------------------------------------------------- similar_books
