@@ -119,7 +119,7 @@ now: prefix = "\n".join(raw_lines[: count + 2])
 why: the same lines are tried one iteration earlier; only the first line alone is lost, and a first line that splits as typed also splits with its comment taken out, which is read by itself as a line of its own just above
 
 file: goodreads_mcp/server.py
-line: 1658
+line: 1659
 was: publisher = published.group(2) or None
 now: publisher = published.group(2)
 why: the row text is stripped, so "by" with nothing after it leaves the by-group unmatched (None); a matched group always holds at least one character
