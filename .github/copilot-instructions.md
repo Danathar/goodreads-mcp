@@ -12,6 +12,8 @@ Full guidance lives in [AGENTS.md](../AGENTS.md). The essentials, inline:
   markup.** `list_shelves` is the deliberate exception: shelf *names* have no
   structured surface, so it regexes `shelf=` and `tag=` params out of the
   profile page. Don't extend scraping to data reachable another way.
+  While GraphQL is blocked, `author_books`, `get_editions` and `book_lists` may
+  also read page markup, only under the exception in AGENTS.md.
 - **Book HTML pages are behind an AWS WAF JS challenge** returning HTTP 202.
   Fetch book pages via the `.xml`-suffixed path, as `get_book` does.
 - **Never hardcode the GraphQL API key or endpoint.** They're resolved at

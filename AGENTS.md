@@ -92,10 +92,10 @@ In rough order of robustness:
    keeps no block window: every call tries GraphQL itself. `get_reviews` (unfiltered),
    `popular_books` (first chart page) and `series_books` (standalone check)
    fall back to page `__NEXT_DATA__`, and `series_books` for a book in a
-   series and `similar_books` read their Rails pages (item 4, #505); the
-   other GraphQL tools raise it. A challenge on a later page of a walk is
-   one rule for every paginated tool (#514): the items already read stand,
-   `has_more` is true and the result carries a `note`.
+   series, `similar_books` and `author_books` read their Rails pages (item
+   4, #505); the other GraphQL tools raise it. A challenge on a later page
+   of a walk is one rule for every paginated tool (#514): the items already
+   read stand, `has_more` is true and the result carries a `note`.
    `_paginated_graphql_edges` applies it; `series_books` alone reads its
    series page instead, since that page covers the whole `limit`, and keeps
    the items already read only if that page cannot be read. A new page
@@ -120,10 +120,19 @@ In rough order of robustness:
    carries a `note` when it has fewer fields or items than GraphQL gives,
    and `has_more` stays honest. `series_books` reads `/series/{id}` this
    way, and `similar_books` reads `/book/similar/{work_id}` (the first
-   `SimilarBooksList` is the book itself, so it is skipped). `author_books`,
-   `get_editions` and `book_lists` have no route yet: as fetched on
-   2026-12-08, `/author/list/{id}`, `/work/editions/{work}` and
-   `/list/book/{book_id}` embed no React props for their books, only markup.
+   `SimilarBooksList` is the book itself, so it is skipped).
+   **Markup exception, for three tools only (owner decision on #505):**
+   `author_books`, `get_editions` and `book_lists` may read the markup of
+   `/author/list/{author_id}`, `/work/editions/{work_id}` and
+   `/list/book/{book_id}` (the book id, not the work id). As fetched on
+   2026-12-08 those pages embed no React props for their items, only markup.
+   The same rules hold: GraphQL first, the page only on `GraphQLBlocked`, a
+   saved real page under `tests/fixtures/`, one PR per tool, a `note`, an
+   honest `has_more`, and a `ValueError` when the page has no list, so a
+   changed layout never reads as an empty result. No other tool and no
+   other page reads markup under this exception. `author_books` reads
+   `/author/list/{author_id}?per_page={limit}` this way, one request per
+   call; `get_editions` and `book_lists` have no route yet.
 5. **Shelf RSS** — `/review/list_rss/{user_id}?shelf=...`, structured XML.
    It was the most robust surface until Oct 2026, when Goodreads began
    answering it with 404 for every user id (#421). `get_shelf` still calls it

@@ -19,6 +19,9 @@ on five unofficial-but-stable read surfaces, in order of robustness:
                           the JSON props a Rails page embeds (series_books:
                           /series/{id}, similar_books:
                           /book/similar/{work_id}, #505), never its markup.
+                          Only author_books, get_editions and book_lists
+                          may read markup, as their pages embed no JSON
+                          (author_books: /author/list/{author_id}).
   5. Shelf RSS feeds   — /review/list_rss/{user_id}?shelf=... (public
                           shelves; structured XML). Answered 404 for every
                           user since Oct 2026 (#421); get_shelf raises

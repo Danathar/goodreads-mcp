@@ -91,6 +91,9 @@ _SYMBOLS = (
     "list_shelves",
     "popular_books",
     "compare_books",
+    "author_books",
+    "get_editions",
+    "book_lists",
 )
 
 # Keys that must appear in a result dict built by server.py.

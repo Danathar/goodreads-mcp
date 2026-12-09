@@ -45,7 +45,9 @@ From the hard constraints in [AGENTS.md](../AGENTS.md) and
   ([design notes](design.md)).
 - **No hardcoded GraphQL key or endpoint.** Both are discovered at runtime.
 - **No new HTML scraping where a structured surface exists.** `list_shelves`
-  is the one explicit exception.
+  is the standing exception. While GraphQL is blocked, `author_books`,
+  `get_editions` and `book_lists` may also read page markup
+  ([AGENTS.md](../AGENTS.md)).
 
 From [`metrics.md`](metrics.md), what it deliberately does not measure:
 
