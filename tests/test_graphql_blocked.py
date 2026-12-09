@@ -833,6 +833,20 @@ def test_book_lists_fallback_reads_bare_cells_with_nulls(blocked):
     assert res["has_more"] is False
 
 
+def test_book_lists_fallback_ignores_a_list_link_above_the_first_cell(blocked):
+    """Markup before the first list cell is page chrome, never a list, even
+    when it holds a link shaped like one."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/list/book/1"] = (
+        "<html><body>"
+        '<h1><a class="listTitle" href="/list/show/99.Header">Header</a></h1>'
+        '<div class="cell"><a class="listTitle" href="/list/show/7">Seven</a></div>'
+        "</body></html>"
+    )
+    res = server.book_lists("1", limit=10)
+    assert [lst["list_id"] for lst in res["lists"]] == [7]
+
 def test_book_lists_keeps_graphql_when_it_answers(monkeypatch):
     """No challenge: the GraphQL result is returned as before, with no note
     and no page read."""
@@ -1637,6 +1651,41 @@ def test_get_editions_fallback_reads_bare_blocks_with_nulls(blocked):
     assert res["returned"] == 4
     assert res["has_more"] is False
 
+
+def test_get_editions_fallback_ignores_a_title_link_above_the_first_block(blocked):
+    """Markup before the first edition block is page chrome, never an
+    edition, even when it holds a link shaped like one."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = (
+        '<html><body><h1><a class="bookTitle" href="/book/show/1">Header</a></h1>'
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/7">Seven</a></div>'
+        )
+        + "</body></html>"
+    )
+    res = server.get_editions("1", limit=10)
+    assert [e["book_id"] for e in res["editions"]] == ["7"]
+
+
+def test_get_editions_fallback_reads_empty_rows_and_values_as_null(blocked):
+    """An empty data row is no format (and no crash), and a "more details"
+    value with no text is null, not an empty string."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = (
+        "<html><body>"
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/7">Seven</a></div>'
+            '<div class="dataRow"> </div>',
+            _edition_detail("Edition language:", " <span></span> "),
+        )
+        + "</body></html>"
+    )
+    res = server.get_editions("1", limit=10)
+    [edition] = res["editions"]
+    assert edition["format"] is None
+    assert edition["language"] is None
 
 def test_get_editions_fallback_total_is_null_when_the_page_states_none(blocked):
     _, pages, _ = blocked
