@@ -1589,8 +1589,9 @@ _MONTHS = (
     "july", "august", "september", "october", "november", "december",
 )
 _EDITIONS_TOTAL_RE = re.compile(r"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)")
-# A later page is a live "next" link; the last page has a disabled <span>.
-_EDITIONS_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
+# Shared by the editions and lists page parsers. A later page is a live
+# "next" link; the last page has a disabled <span>.
+_RAILS_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
 
 
 def _edition_field(item: str, label: str) -> str | None:
@@ -1684,7 +1685,7 @@ def _editions_page_editions(
     if not editions:
         raise ValueError(f"No editions list on the editions page {path!r}.")
     total = _EDITIONS_TOTAL_RE.search(page)
-    has_more = len(editions) > want or bool(_EDITIONS_NEXT_PAGE_RE.search(page))
+    has_more = len(editions) > want or bool(_RAILS_NEXT_PAGE_RE.search(page))
     return (
         editions[:want],
         has_more,
@@ -1706,6 +1707,10 @@ def book_lists(book_id: str, limit: int = 10) -> dict[str, Any]:
     page shows, in its order) and the result carries a 'note' saying so.
     When only a later page is blocked, the lists already read are returned,
     with 'has_more' true and a 'note'.
+
+    On the lists-page route, a page with no readable list raises an error
+    rather than returning no lists: the page's empty state for a book on no
+    lists is not known, so it cannot be told from a changed layout.
     """
     _validate_discovery_limit(limit)
     # The book page still gives the book id the lists page is keyed on.
@@ -1767,8 +1772,9 @@ def _lists_page_lists(
 
     One request, never a walk: the page shows 30 lists whatever is asked.
     `has_more` is true when the page links a next page or holds more lists
-    than asked for. A page with no lists raises ValueError, which must not
-    read as a book on no lists.
+    than asked for. A page with no lists raises ValueError: its empty state
+    for a book on no lists is unverified, so an empty page is treated as a
+    changed layout, not as an empty result.
     """
     want = _validate_discovery_limit(limit)
     path = f"/list/book/{ids['legacy_id']}"
@@ -1793,7 +1799,7 @@ def _lists_page_lists(
     # No cells, or cells with no readable list link: the layout changed.
     if not lists:
         raise ValueError(f"No lists on the lists page {path!r}.")
-    has_more = len(lists) > want or bool(_EDITIONS_NEXT_PAGE_RE.search(page))
+    has_more = len(lists) > want or bool(_RAILS_NEXT_PAGE_RE.search(page))
     return lists[:want], has_more
 
 
