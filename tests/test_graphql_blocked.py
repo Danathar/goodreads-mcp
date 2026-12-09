@@ -21,6 +21,9 @@ data a page still embeds fall back to that page's `__NEXT_DATA__`:
   (#505). That page embeds no JSON for its works, so it is the one route here
   that reads markup, under the exception AGENTS.md makes for it (fixture
   saved from the live page).
+* `get_editions` reads the editions page `/work/editions/{work_id}` (#505)
+  the same way: that page embeds no JSON for its editions either, so it reads
+  the markup under the same exception (fixture saved from the live page).
 
 Everything else that needs GraphQL raises `GraphQLBlocked`.
 
@@ -70,6 +73,12 @@ _SIMILAR_PAGE = (
 # 2026-12-08 (#505).
 _AUTHOR_PAGE = (
     Path(__file__).parent / "fixtures" / "author-list-153394.html"
+).read_text(encoding="utf-8")
+
+# The Hunger Games editions page (work 2792775), 35 editions a page, saved
+# from Goodreads on 2026-12-08 (#505).
+_EDITIONS_PAGE = (
+    Path(__file__).parent / "fixtures" / "editions-2792775.html"
 ).read_text(encoding="utf-8")
 
 
@@ -670,10 +679,9 @@ def test_series_books_carries_no_note_when_graphql_answers(monkeypatch):
     assert "note" not in res
 
 
-@pytest.mark.parametrize("tool", [server.get_editions, server.book_lists])
-def test_the_other_discovery_tools_raise_the_block(blocked, tool):
+def test_book_lists_raises_the_block(blocked):
     with pytest.raises(GraphQLBlocked, match="now blocks"):
-        tool("1")
+        server.book_lists("1")
 
 
 # ---------------------------------------------------------- similar_books
@@ -1182,6 +1190,315 @@ def test_author_books_keeps_graphql_when_it_answers(monkeypatch):
             "url": f"{BASE}/book/show/7",
         }
     ]
+
+
+# ----------------------------------------------------------- get_editions
+
+
+def test_get_editions_falls_back_to_the_editions_page(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=2792775)
+    pages["/work/editions/2792775"] = _EDITIONS_PAGE
+    res = server.get_editions("1", limit=100)
+    assert res["book_id"] == "1"
+    assert res["title"] == "A Book: Complete"
+    # The count the page's "Showing" line states, not the 35 it lists.
+    assert res["total_editions"] == 532
+    assert res["returned"] == 35
+    # The page links a next page, so more editions follow.
+    assert res["has_more"] is True
+    assert res["note"] == server._EDITIONS_BLOCKED_NOTE
+    assert "#499" in res["note"]
+    assert res["editions"][0] == {
+        "book_id": "2767052",
+        "title": "The Hunger Games (The Hunger Games, #1)",
+        "cover": "https://i.gr-assets.com/images/S/compressed.photo.goodreads.com"
+        "/books/1586722975l/2767052._SX50_.jpg",
+        "format": "Hardcover",
+        "publisher": "Scholastic Press",
+        "publication_time": None,
+        "publication_date": "2008-10-14",
+        "isbn13": "9780439023481",
+        "pages": 374,
+        "language": "English",
+        "url": f"{BASE}/book/show/2767052-the-hunger-games",
+    }
+    by_id = {e["book_id"]: e for e in res["editions"]}
+    # A Kindle edition: no ISBN on the page.
+    assert by_id["18626858"]["format"] == "Kindle Edition"
+    assert by_id["18626858"]["isbn13"] is None
+    # "Published 2009", the year alone: no day to give. The edition note
+    # before the format ("Spanish edition, Paperback, 396 pages") is not it.
+    assert by_id["6596839"]["publication_date"] is None
+    assert by_id["6596839"]["publisher"] == "Molino"
+    assert by_id["6596839"]["format"] == "Paperback"
+    assert by_id["6596839"]["pages"] == 396
+    assert by_id["6596839"]["language"] == "Spanish"
+    # A link with no slug still gives the id.
+    assert by_id["9156663"]["url"] == f"{BASE}/book/show/9156663"
+    assert by_id["9156663"]["language"] == "Arabic"
+    assert res["editions"][-1]["book_id"] == "3544003"
+    assert res["editions"][-1]["format"] == "Audio CD"
+    assert all(
+        e["book_id"] and e["title"] and e["cover"] and e["format"] and e["url"]
+        for e in res["editions"]
+    )
+    assert all(e["publication_time"] is None for e in res["editions"])
+    # The lookup is challenged, the book page gives the work, the editions
+    # query is tried (and challenged) on its own, then the editions page.
+    assert sent == [
+        ("POST", "/graphql"),
+        ("GET", "/book/show/1.xml"),
+        ("POST", "/graphql"),
+        ("GET", "/work/editions/2792775"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("limit", "next_page", "returned", "has_more"),
+    [
+        pytest.param(5, True, 5, True, id="stopped-with-a-next-page"),
+        pytest.param(5, False, 5, True, id="stopped-with-editions-left-on-the-page"),
+        pytest.param(35, False, 35, False, id="stopped-on-the-last-edition"),
+        pytest.param(100, False, 35, False, id="fewer-than-asked-for"),
+        pytest.param(35, True, 35, True, id="past-30-and-a-next-page"),
+    ],
+)
+def test_get_editions_fallback_has_more_only_when_editions_are_left(
+    blocked, limit, next_page, returned, has_more
+):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=2792775)
+    pages["/work/editions/2792775"] = (
+        _EDITIONS_PAGE if next_page else _no_next_page(_EDITIONS_PAGE)
+    )
+    res = server.get_editions("1", limit=limit)
+    assert res["returned"] == returned
+    assert len(res["editions"]) == returned
+    assert res["editions"][0]["book_id"] == "2767052"
+    assert res["has_more"] is has_more
+
+
+@pytest.mark.parametrize(
+    ("limit", "per_page"),
+    [
+        pytest.param(35, 35, id="past-30"),
+        pytest.param(500, 100, id="capped"),
+    ],
+)
+def test_get_editions_fallback_asks_the_page_for_the_limit_in_one_request(
+    monkeypatch, limit, per_page
+):
+    """One request, sized to the call: the page is never walked."""
+    gets: list[tuple[str, dict[str, Any]]] = []
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        gets.append((url, kwargs))
+        return httpx.Response(200, text=_EDITIONS_PAGE)
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", get)
+    res = server.get_editions("1", limit=limit)
+    assert gets == [("/work/editions/2792775", {"params": {"per_page": per_page}})]
+    assert res["title"] == "A Book"
+    assert res["returned"] == 35
+    assert res["note"] == server._EDITIONS_BLOCKED_NOTE
+
+
+def test_get_editions_falls_back_when_only_the_editions_post_is_challenged(
+    blocked, monkeypatch
+):
+    """The lookup answered (with the work's legacy id); the editions POST was
+    challenged."""
+    _, pages, sent = blocked
+    pages["/work/editions/2792775"] = _EDITIONS_PAGE
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        raise GraphQLBlocked("blocked")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    res = server.get_editions("1", limit=3)
+    assert res["title"] == "A Book"
+    assert res["returned"] == 3
+    assert res["has_more"] is True
+    assert res["note"] == server._EDITIONS_BLOCKED_NOTE
+    assert sent == [("GET", "/work/editions/2792775")]
+
+
+def test_get_editions_without_a_work_id_raises_the_block(blocked):
+    _, pages, sent = blocked
+    pages["/book/show/1.xml"] = _book_page(work_legacy_id=None)
+    with pytest.raises(GraphQLBlocked, match="now blocks"):
+        server.get_editions("1")
+    assert not [s for s in sent if s[1].startswith("/work/editions/")]
+
+
+def test_get_editions_on_a_page_without_editions_raises(blocked):
+    """No editions on the page is not "this book has no editions"."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = "<html><body>Nothing here</body></html>"
+    with pytest.raises(
+        ValueError, match="No editions list on the editions page '/work/editions/11'"
+    ):
+        server.get_editions("1")
+
+
+def test_get_editions_on_a_page_with_unreadable_blocks_raises(blocked):
+    """Blocks whose title link no longer matches are not "no editions" either."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = _EDITIONS_PAGE.replace(
+        'class="bookTitle"', 'class="bookTitle extra"'
+    )
+    with pytest.raises(ValueError, match="No editions list on the editions page"):
+        server.get_editions("1")
+
+
+def _edition_block(rows: str, details: str = "", cover: str = "") -> str:
+    return (
+        f'<div class="elementList clearFix">{cover}<div class="editionData">'
+        f'{rows}<div class="moreDetails hideDetails">{details}</div></div></div>\n'
+    )
+
+
+def _edition_detail(label: str, value: str) -> str:
+    return (
+        f'<div class="dataRow"><div class="dataTitle">{label}</div>'
+        f'<div class="dataValue">{value}</div></div>'
+    )
+
+
+def test_get_editions_fallback_reads_bare_blocks_with_nulls(blocked):
+    """A block with no book link is not an edition; an edition with no
+    cover, date, publisher, format, pages, ISBN or language still is one,
+    with nulls. Entities are decoded; a date that is no real day or names no
+    month, an ISBN-10 alone and a format with no page count read as such."""
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = (
+        "<html><body><span>Showing 1-4 of 4</span>"
+        + _edition_block('<div class="dataRow">No link</div>')
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/7-tom">'
+            "Tom &amp; Jerry (Arc, #1)</a></div>"
+            '<div class="dataRow">Expected publication March 3rd 2031 by Ann &amp; Co</div>'
+            '<div class="dataRow">Paperback</div>',
+            _edition_detail(
+                "ISBN:", '9780000000007 <span class="greyText">(ISBN10: 0000000007)</span>'
+            )
+            + _edition_detail("Edition language:", "French"),
+            cover='<div class="leftAlignedImage"><a href="/book/show/7-tom">'
+            '<img alt="x" src="https://images.example/7.jpg?a=1&amp;b=2" /></a></div>',
+        )
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/8.Eight?x=1&amp;y=2">'
+            "\nEight <i>Ways</i>\n</a></div>"
+            '<div class="dataRow">Published Spring 2nd 2010</div>'
+        )
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/9">Nine</a></div>'
+            '<div class="dataRow">Published February 30th 2010</div>'
+            '<div class="dataRow">1 page</div>',
+            _edition_detail("ISBN:", '<span class="greyText">(ISBN10: 0000000009)</span>'),
+        )
+        + _edition_block(
+            '<div class="dataRow"><a class="bookTitle" href="/book/show/10">Ten</a></div>'
+            '<div class="dataRow">Published by A Press</div>'
+            '<div class="dataRow">First Edition, Hardcover, 12 pages</div>'
+        )
+        + "</body></html>"
+    )
+    res = server.get_editions("1", limit=10)
+    nulls = {
+        "cover": None,
+        "format": None,
+        "publisher": None,
+        "publication_time": None,
+        "publication_date": None,
+        "isbn13": None,
+        "pages": None,
+        "language": None,
+    }
+    assert res["editions"] == [
+        {
+            "book_id": "7",
+            "title": "Tom & Jerry (Arc, #1)",
+            "cover": "https://images.example/7.jpg?a=1&b=2",
+            "format": "Paperback",
+            "publisher": "Ann & Co",
+            "publication_time": None,
+            "publication_date": "2031-03-03",
+            "isbn13": "9780000000007",
+            "pages": None,
+            "language": "French",
+            "url": f"{BASE}/book/show/7-tom",
+        },
+        {
+            **nulls,
+            "book_id": "8",
+            "title": "Eight Ways",
+            "url": f"{BASE}/book/show/8.Eight?x=1&y=2",
+        },
+        {**nulls, "book_id": "9", "title": "Nine", "pages": 1, "url": f"{BASE}/book/show/9"},
+        {
+            **nulls,
+            "book_id": "10",
+            "title": "Ten",
+            "format": "Hardcover",
+            "publisher": "A Press",
+            "pages": 12,
+            "url": f"{BASE}/book/show/10",
+        },
+    ]
+    assert res["total_editions"] == 4
+    assert res["returned"] == 4
+    assert res["has_more"] is False
+
+
+def test_get_editions_fallback_total_is_null_when_the_page_states_none(blocked):
+    _, pages, _ = blocked
+    pages["/book/show/1.xml"] = _book_page()
+    pages["/work/editions/11"] = _EDITIONS_PAGE.replace("Showing 1-35 of 532", "")
+    res = server.get_editions("1", limit=2)
+    assert res["total_editions"] is None
+    assert res["returned"] == 2
+
+
+def test_get_editions_keeps_graphql_when_it_answers(monkeypatch):
+    """No challenge: the GraphQL result is returned as before, with no note
+    and no page read."""
+
+    def graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        if query == server._Q_BOOK_IDS:
+            return _IDS_LOOKUP
+        return {
+            "getEditions": {
+                "totalCount": 1,
+                "pageInfo": {"hasNextPage": False, "nextPageToken": None},
+                "edges": [{"node": {"legacyId": 7, "title": "Seven"}}],
+            }
+        }
+
+    def no_page(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the page must not be read when GraphQL answers")
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+    monkeypatch.setattr(server.gr, "get", no_page)
+    res = server.get_editions("1", limit=5)
+    assert "note" not in res
+    assert res["total_editions"] == 1
+    assert res["returned"] == 1
+    assert res["has_more"] is False
+    assert res["editions"][0]["book_id"] == "7"
+    assert res["editions"][0]["title"] == "Seven"
 
 
 # ------------------------------------------- a later page is challenged

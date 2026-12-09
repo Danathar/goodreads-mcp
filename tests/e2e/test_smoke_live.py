@@ -265,12 +265,32 @@ def test_get_editions_live():
     e = res["editions"][0]
     assert e["format"]
     assert e["url"].startswith("https://www.goodreads.com/book/show/")
+    if "note" in res:
+        # GraphQL was challenged and the editions page answered (#499, #505).
+        assert res["note"] == server._EDITIONS_BLOCKED_NOTE
+    # The editions page route itself, whether or not GraphQL answers today:
+    # `get_editions` reads its markup when GraphQL is challenged (#505).
+    editions, has_more, total = server._editions_page_editions(
+        {"work_legacy_id": "2792775"}, 35
+    )
+    assert len(editions) == 35
+    assert has_more is True
+    assert total and total > 35
+    assert "2767052" in [e["book_id"] for e in editions]
+    assert all(e["book_id"] and e["title"] and e["format"] for e in editions)
+    assert any(e["isbn13"] for e in editions)
+    assert any(e["publication_date"] for e in editions)
+    assert all(e["cover"].startswith("https://") for e in editions)
+    assert all(
+        e["url"].startswith("https://www.goodreads.com/book/show/") for e in editions
+    )
 
 
 def test_get_editions_paginates_past_30_live():
     res = server.get_editions("2767052", limit=35)
     assert res["returned"] == 35
     assert res["total_editions"] >= 35
+    assert res["has_more"] is True
     assert all(e["book_id"] and e["url"] for e in res["editions"])
 
 

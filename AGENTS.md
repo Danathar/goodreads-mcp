@@ -92,10 +92,11 @@ In rough order of robustness:
    keeps no block window: every call tries GraphQL itself. `get_reviews` (unfiltered),
    `popular_books` (first chart page) and `series_books` (standalone check)
    fall back to page `__NEXT_DATA__`, and `series_books` for a book in a
-   series, `similar_books` and `author_books` read their Rails pages (item
-   4, #505); the other GraphQL tools raise it. A challenge on a later page
-   of a walk is one rule for every paginated tool (#514): the items already
-   read stand, `has_more` is true and the result carries a `note`.
+   series, `similar_books`, `author_books` and `get_editions` read their
+   Rails pages (item 4, #505); the other GraphQL tools raise it. A
+   challenge on a later page of a walk is one rule for every paginated tool
+   (#514): the items already read stand, `has_more` is true and the result
+   carries a `note`.
    `_paginated_graphql_edges` applies it; `series_books` alone reads its
    series page instead, since that page covers the whole `limit`, and keeps
    the items already read only if that page cannot be read. A new page
@@ -131,8 +132,9 @@ In rough order of robustness:
    honest `has_more`, and a `ValueError` when the page has no list, so a
    changed layout never reads as an empty result. No other tool and no
    other page reads markup under this exception. `author_books` reads
-   `/author/list/{author_id}?per_page={limit}` this way, one request per
-   call; `get_editions` and `book_lists` have no route yet.
+   `/author/list/{author_id}?per_page={limit}` and `get_editions` reads
+   `/work/editions/{work_id}?per_page={limit}` this way, one request per
+   call; `book_lists` has no route yet.
 5. **Shelf RSS** — `/review/list_rss/{user_id}?shelf=...`, structured XML.
    It was the most robust surface until Oct 2026, when Goodreads began
    answering it with 404 for every user id (#421). `get_shelf` still calls it

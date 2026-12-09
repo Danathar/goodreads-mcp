@@ -22,7 +22,8 @@ A goodreads-mcp tool is returning wrong or empty data. Diagnose it.
    best-effort HTML scrape, or, for `get_shelf`, shelf RSS, which Goodreads
    has answered with 404 since Oct 2026) — see AGENTS.md. While GraphQL is
    blocked, `author_books`, `get_editions` and `book_lists` may also read page
-   markup (the exception there); `author_books` does so today.
+   markup (the exception there); `author_books` and `get_editions` do so
+   today.
 
 3. Check the usual suspects in order:
    - `WAFChallenge` raised → the path is now WAF-gated. Find an alternate

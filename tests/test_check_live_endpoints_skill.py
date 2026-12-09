@@ -103,6 +103,7 @@ _TABLE_SURFACES = {
     "series page (`/series/{id}`)": "Scraped HTML",
     "similar-books page (`/book/similar/{work_id}`)": "Scraped HTML",
     "author's books page (`/author/list/{author_id}`)": "Scraped HTML",
+    "editions page (`/work/editions/{work_id}`)": "Scraped HTML",
 }
 
 _NUMBER_WORDS = {"three": 3, "four": 4, "five": 5, "six": 6, "seven": 7}
@@ -409,7 +410,7 @@ def test_a_bare_pytest_run_collects_the_offline_suite():
 def test_the_symptom_table_has_a_row_per_way_a_surface_can_break():
     rows = _table(_sections()["Read the failure by surface"])
     assert rows[0] == ["symptom", "surface", "what happened"]
-    assert len(rows) == 16, "header plus fifteen symptoms"
+    assert len(rows) == 17, "header plus sixteen symptoms"
     assert all(len(row) == 3 for row in rows)
 
 
