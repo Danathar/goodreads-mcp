@@ -308,7 +308,8 @@ def _client_answering(status: int, monkeypatch) -> list[str]:
 
 def test_get_shelf_names_a_feed_that_answers_404(monkeypatch):
     """#421: the feed is a 404 page for every user since Oct 2026. The caller
-    gets a named error that says the feed is gone, not a bare HTTP status."""
+    gets a named error that says the feed is gone, not a bare HTTP status.
+    #523: it also says there is no other public route to look for."""
     paths = _client_answering(404, monkeypatch)
     with pytest.raises(server.ShelfFeedUnavailable) as excinfo:
         server.get_shelf("read", user_id="9")
@@ -316,10 +317,18 @@ def test_get_shelf_names_a_feed_that_answers_404(monkeypatch):
     assert "no longer available (404)" in message
     assert "/review/list_rss/9" in message
     assert "#421" in message
+    assert "No public route to a user's shelf exists (#523)" in message
+    assert "does not sign in" in message
     assert "list_shelves" in message
     assert isinstance(excinfo.value.__cause__, httpx.HTTPStatusError)
     # One request, no profile fetch: a 404 is not an empty feed.
     assert paths == ["/review/list_rss/9"]
+
+
+def test_get_shelf_description_says_there_is_no_public_route():
+    """MCP clients read the docstring before they call the tool (#523)."""
+    doc = " ".join((server.get_shelf.__doc__ or "").split())
+    assert "No public route to a user's shelf exists meanwhile (#523)" in doc
 
 
 def test_get_shelf_leaves_other_http_errors_alone(monkeypatch):

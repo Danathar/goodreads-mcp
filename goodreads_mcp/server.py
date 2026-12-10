@@ -2013,8 +2013,9 @@ class ShelfFeedUnavailable(RuntimeError):
     Since Oct 2026 `/review/list_rss/{uid}` is a 404 page for every user id
     (#421), and no other public, unauthenticated surface serves a shelf's
     books: the review-list page needs a login (#91), its `.xml` form answers
-    401, and AppSync refuses `getUserShelves` to the anonymous key. A named
-    error tells the caller the feed is gone, rather than a bare HTTP status.
+    401, and AppSync refuses `getUserShelves` to the anonymous key. A search
+    in Dec 2026 found no other route either (#523). A named error tells the
+    caller the feed is gone, rather than a bare HTTP status.
     """
 
 
@@ -2034,7 +2035,8 @@ def get_shelf(
     GOODREADS_USER_ID.
     Raises LoginRequired for a private profile, whose feed is empty.
     Raises ShelfFeedUnavailable when Goodreads answers the feed with 404,
-    as it has for every user since Oct 2026 (#421).
+    as it has for every user since Oct 2026 (#421). No public route to a
+    user's shelf exists meanwhile (#523).
 
     Each item has title, author, book_id, isbn, average_rating (float),
     my_rating (int 1-5; None when unrated), shelves, date_added and date_read
@@ -2056,8 +2058,9 @@ def get_shelf(
         raise ShelfFeedUnavailable(
             "Goodreads shelf feed no longer available (404): "
             f"/review/list_rss/{uid} is not served, as for every user since "
-            "Oct 2026 (#421). This read-only server has no other public source "
-            "for a shelf's books; list_shelves still gives the shelf names."
+            "Oct 2026 (#421). No public route to a user's shelf exists (#523), "
+            "and this read-only server does not sign in; list_shelves still "
+            "gives the shelf names."
         ) from e
     served, items = gr.parse_shelf_rss(resp.text)
     # For a name the user has no shelf by, Goodreads answers 200 with the
