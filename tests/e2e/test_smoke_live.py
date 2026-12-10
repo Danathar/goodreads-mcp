@@ -123,6 +123,17 @@ def test_get_reviews_live():
     assert all(u.startswith("https://www.goodreads.com/review/show/") for u in urls)
 
 
+def test_book_page_lists_reviews_live():
+    """The book page route itself, whether or not GraphQL answers today:
+    `get_reviews` reads it when GraphQL is challenged (#499)."""
+    conn = server._book_page_review_connection(server._fetch_book_apollo("54493401"))
+    assert conn["totalCount"] > 1000
+    nodes = [e["node"] for e in conn["edges"]]
+    assert len(nodes) >= 5
+    assert all(n["creator"] and n["text"] for n in nodes)
+    assert any(n["rating"] for n in nodes)
+
+
 @_NO_ROUTE_WHILE_BLOCKED
 def test_get_reviews_paginates_past_30_live():
     """The whole point of the GraphQL backbone: more than one page.
@@ -303,6 +314,19 @@ def test_book_lists_live():
     assert lst["url"].startswith("https://www.goodreads.com/list/show/")
 
 
+def test_lists_page_lists_the_books_lists_live():
+    """The lists page route itself, whether or not GraphQL answers today:
+    `book_lists` reads its markup when GraphQL is challenged (#505)."""
+    lists, has_more = server._lists_page_lists({"legacy_id": 2767052}, 100)
+    assert len(lists) >= 5
+    assert has_more is True
+    assert all(item["list_id"] and item["title"] for item in lists)
+    assert all(item["votes"] and item["books_count"] for item in lists)
+    assert all(
+        item["url"].startswith("https://www.goodreads.com/list/show/") for item in lists
+    )
+
+
 def test_popular_books_year_live():
     res = server.popular_books(2025, limit=5)  # whole year (Work nodes)
     assert res["returned"] == 5
@@ -311,6 +335,16 @@ def test_popular_books_year_live():
     assert b["title"] and b["author"]
     assert isinstance(b["count"], int) and b["count"] > 0
     assert b["url"].startswith("https://www.goodreads.com/book/show/")
+
+
+def test_chart_page_lists_popular_books_live():
+    """The chart page route itself, whether or not GraphQL answers today:
+    `popular_books` reads it when GraphQL is challenged (#499)."""
+    edges = server._chart_page_top_list(2025, None)["edges"]
+    assert len(edges) >= 10
+    assert [e["rank"] for e in edges[:3]] == [1, 2, 3]
+    books = [server._node_summary(e["node"]) for e in edges]
+    assert all(b["title"] and b["author"] and b["url"] for b in books)
 
 
 @_NO_ROUTE_WHILE_BLOCKED
