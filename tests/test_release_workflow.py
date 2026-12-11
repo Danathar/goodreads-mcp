@@ -2260,6 +2260,17 @@ def test_the_distributions_are_built_before_any_third_party_code_runs():
     ).group(1)
 
 
+def test_the_distributions_are_built_without_a_restored_cache():
+    """`uv build` reads uv's cache, and the digest recorded afterwards cannot tell what went in.
+
+    setup-uv's `enable-cache` defaults to `auto`, which restores a cache saved
+    by an earlier run on the `schedule` and `workflow_dispatch` events this
+    workflow runs on, so the build job has to say `false` itself.
+    """
+    (setup,) = [step for step in _BUILD_PYPI.steps if step.uses.startswith("astral-sh/setup-uv@")]
+    assert setup.with_.get("enable-cache") == "false"
+
+
 def test_a_failed_build_is_a_failed_release():
     """Nothing is tagged when a distribution, the bundle, the suite or the bundle's launch failed."""
     assert re.search(r"^    needs: \[(.+)\]$", _job_text("release"), re.M).group(1).split(", ") == [

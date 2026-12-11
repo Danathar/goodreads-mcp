@@ -258,7 +258,9 @@ jobs:
     # `pip install -e` and `uv run` on unpinned closures. Either could
     # rewrite goodreads_mcp/ before a build in that job, and Trusted
     # Publishing would sign the result. Here the only code that runs before
-    # the build is the setup action and hatchling.
+    # the build is the setup action and hatchling. The setup action's cache
+    # is off for the same reason: it would hand the build files that earlier
+    # runs saved.
     #
     # Runs on a dry run too, and on a month with nothing to release: an
     # artifact publishes nothing, and `publish-pypi` uploads it only after
@@ -280,6 +282,10 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          # The default, `auto`, leaves the cache on for the events that run
+          # this workflow (schedule and workflow_dispatch).
+          enable-cache: false
 
       - name: Build the PyPI distributions
         run: |
