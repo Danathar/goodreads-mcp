@@ -52,6 +52,14 @@ it. Everything runs in [`release.yml`](.github/workflows/release.yml):
    request from that link; the workflow cannot, because GitHub runs no checks
    on a pull request its own token opens. Re-running reuses the branch if it
    is already there. Merging that pull request approves the number.
+
+   The hive may open the same pull request without `prepare`, under the
+   AGENTS.md standing decision "Version bump for a scheduled release".
+   `prepare` picks the number with `scripts/next_version.py`, and the hive
+   runs that script too: `python3 scripts/next_version.py --write` sets the
+   next version in `pyproject.toml` and `manifest.json` and prints it. The
+   pull request comes from `release/<version>`, is titled
+   `chore(release): <version>`, and is reviewed and merged like any other.
 2. **Release.** On 09:00 UTC on the 1st of each month, or when run by hand
    without `prepare`, the workflow tags the version the merged `pyproject.toml`
    carries, attaches the `.mcpb` to a GitHub release, publishes to PyPI, and
