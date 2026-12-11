@@ -281,20 +281,15 @@ still apply to the pull request; this section only removes the question.
   run the workflow by hand or to approve the wait. When the run passes,
   close the issue with a link to the green run, unless the workflow already
   closed it. If the run fails again, keep working the same issue.
-- **Version bump for a scheduled release.** When user-facing fixes have
-  merged since the last release and CI on the default branch is green, get
-  the version-bump pull request opened before the monthly release run and
-  let it merge like any other pull request, so the release publishes on its
-  own. Here the version is picked by the
-  rule in the `prepare` run of the release workflow; until #533 lets the hive
-  open that pull request itself, ask the owner only to start `prepare`. A
-  major version, a breaking change, or anything about licensing still goes
-  to the owner.
-- **Who merges what (decided 2026-11-23).** A person merges only
-  `.github/rulesets/**` and `.github/CODEOWNERS`. Agent-guard changes
-  (`.claude/settings.json`, `.claude/hooks/**`) merge on green CI plus the
-  hive's reviewer, with no hand merge. This settles who merges; the list of
-  things to ask first, below, still holds.
+- **Version bump for a scheduled release.** When user-facing fixes have merged
+  since the last release and CI on the default branch is green, get the
+  version-bump pull request opened before the monthly release run and let it
+  merge like any other pull request, so the release publishes on its own. Here
+  the version is picked by the rule in the `prepare` run of the release
+  workflow, `scripts/next_version.py` (#533): open the pull request with that
+  script as `docs/ai-ops-runbook.md` describes. While the script is not yet on
+  the default branch, ask the owner only to start `prepare`. A major version, a
+  breaking change, or anything about licensing still goes to the owner.
 
 Always ask the owner first for:
 
