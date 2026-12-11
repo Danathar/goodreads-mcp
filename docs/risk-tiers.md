@@ -53,8 +53,10 @@ Covers: new or changed `@mcp.tool` functions; `_MAX_*` / `_PAGE_SIZE` caps;
   reopens the direct push; see [branch protection](branch-protection.md)
 - A new permission, token scope or secret, anything that reads, moves or uses
   a signing key, and a change to `LICENSE` or `LICENSE.MIT`: the owner decides
-  first (AGENTS.md, "Always ask the owner first"). Everything else in this
-  tier, workflows and policies included, merges on CI plus the hive's reviewer
+  first. Everything else in this tier, workflows and policies included, merges
+  on CI plus the hive's reviewer, except for the rest of AGENTS.md's "Always ask
+  the owner first" list (turning a check off or loosening it, existing secrets,
+  repository settings, breaking updates, releases), which still holds
 
 Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on CI and the hive's review.
 
