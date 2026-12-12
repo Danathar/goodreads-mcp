@@ -285,11 +285,11 @@ still apply to the pull request; this section only removes the question.
   merged since the last release and CI on the default branch is green, get
   the version-bump pull request opened before the monthly release run and
   let it merge like any other pull request, so the release publishes on its
-  own. Here the version is picked by the
-  rule in the `prepare` run of the release workflow; until #533 lets the hive
-  open that pull request itself, ask the owner only to start `prepare`. A
-  major version, a breaking change, or anything about licensing still goes
-  to the owner.
+  own. The version is picked by `scripts/next_version.py`, the rule the
+  `prepare` run of the release workflow also uses: open the pull request with
+  it as `docs/ai-ops-runbook.md` ("A version-bump pull request without
+  `prepare`") describes. A major version, a breaking change, or anything
+  about licensing still goes to the owner.
 - **Who merges what (decided 2026-11-23).** A person merges only
   `.github/rulesets/**` and `.github/CODEOWNERS`. Agent-guard changes
   (`.claude/settings.json`, `.claude/hooks/**`) merge on green CI plus the
