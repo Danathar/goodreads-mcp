@@ -373,6 +373,21 @@ _DENIED = [
     ("getopts -- ab PATH; git log -1", "assigned or unset earlier"),
     ("let GIT_CONFIG_COUNT=0; git log -p", "assigned or unset earlier"),
     ("(( GIT_CONFIG_COUNT = 0 )); git log -p", "assigned or unset earlier"),
+    # `wait -p NAME` (after other flags too), a function-local name, a `[[ ]]`
+    # number test and the descriptor variable of a redirection each assign a
+    # name git loads from with no `NAME=value` word, and `$[ ]` is the legacy
+    # spelling of an arithmetic expansion (Danathar/atomic-image-builder#991,
+    # #1000)
+    ("wait -p PATH; git log -1", "assigned or unset earlier"),
+    ("wait -n -p HOME; git log -p", "assigned or unset earlier"),
+    ("wait -fnp PATH; git log -1", "assigned or unset earlier"),
+    ("f() { local HOME=/tmp; git log -p; }; f", "assigned or unset earlier"),
+    ("echo $[HOME=7]; git log -p", "command substitution"),
+    ("[[ x=HOME=1 -eq 1 ]]; git log -p", "assigned or unset earlier"),
+    ("exec {HOME}>/dev/null; git log -p", "assigned or unset earlier"),
+    (": {PATH}<<<x; git log -1", "assigned or unset earlier"),
+    ("exec {PATH[0]}>/dev/null; git log -1", "assigned or unset earlier"),
+    ("exec {a[HOME=7]}>/dev/null; git log -p", "assigned or unset earlier"),
     # `git -C dir` runs git from dir, so its operands name files there, and
     # the value of `-C` used to be read as the subcommand, so nothing after
     # it was checked (#470)
@@ -1190,6 +1205,9 @@ _PERMITTED = [
     "if true\nthen\ngit log -1\nfi",
     "let i=1; git log -1",
     "(( i = 1 )); git log -1",
+    "wait -p id %1; git log -1",
+    "exec {fd}>/dev/null; git log -1",
+    "[[ 1 -eq 1 ]]; git log -1",
     "for f in a b; do git log -1; done",
     "printf -v msg x; git status",
     "if true; then git log -1; fi",

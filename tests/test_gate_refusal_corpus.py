@@ -610,7 +610,7 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 row = {**SAMPLE_ROW, "verdict": ALLOW, "command": command}
                 self.assertFalse(starts_with_refused_wrapper(row))
 
-    def test_the_corpus_rows_skipped_here_are_the_three_wrapped_allow_rows(self) -> None:
+    def test_the_corpus_rows_skipped_here_are_the_four_allow_rows_behind_a_wrapper_name(self) -> None:
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
         skipped = {row["id"] for row in corpus["rows"] if starts_with_refused_wrapper(row)}
         self.assertEqual(
@@ -619,6 +619,9 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 "config-removal-allow-other-env-u",
                 "config-removal-allow-env-split-other-u",
                 "config-removal-allow-exec-a-name",
+                # `exec {fd}>/dev/null; git log -1` begins with `exec`, though
+                # the guarded command stands in a command of its own.
+                "config-reach-allow-descriptor-variable",
             },
         )
 
