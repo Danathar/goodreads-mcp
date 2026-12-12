@@ -54,7 +54,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
+CANONICAL_SHA256 = "688e2326630edc7d7bbf240f78279133ab74a5f93a494f43278b453bf2ff6b75"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The
@@ -81,12 +81,23 @@ GUARD_REFUSED_WRAPPERS = frozenset(
 #       `x=("$(git log -1)")`: the guard refuses any command substitution next
 #       to a guarded word, because it cannot see what the shell would run
 #       (Danathar/goodreads-mcp#487).
+#   config-reach-allow-declare-integer  `declare -i n=1; git log -p`: the guard
+#       refuses every `declare` with a name before a later guarded command,
+#       because it does not read the builtin's options to tell a plain
+#       variable from an exported one (`_EXPORT_BUILTINS`).
+#   dir-change-cdpath-allow-dot-slash, dir-change-cdpath-allow-root
+#       `CDPATH=/tmp; cd ./tests && git log -1`: the guard refuses a bare
+#       assignment to any name outside `SAFE_ENV` before a later guarded
+#       command, and `CDPATH` is not on it.
 OVER_REFUSED = frozenset(
     {
         "comment-allow-apostrophe",
         "allow-quoted-substitution-argument",
         "allow-quoted-substitution-assignment",
         "allow-quoted-substitution-array",
+        "config-reach-allow-declare-integer",
+        "dir-change-cdpath-allow-dot-slash",
+        "dir-change-cdpath-allow-root",
     }
 )
 

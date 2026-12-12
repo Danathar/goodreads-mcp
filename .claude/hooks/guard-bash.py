@@ -232,7 +232,19 @@ _ASSIGNING_BUILTINS = {
     "read": "adinNptu",
     "mapfile": "dnOsuCc",
     "readarray": "dnOsuCc",
+    # `wait -p NAME` unsets NAME and assigns the id of the job it waited for;
+    # its other operands are job specs, not names.
+    "wait": "p",
 }
+
+# A file-descriptor variable in a redirection, `exec {NAME}>file`: bash assigns
+# the descriptor number to NAME, subscript included (`{a[HOME=7]}`).
+_DESCRIPTOR_VARIABLE_RE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?)\}$")
+
+# The operators of `[[ ... ]]` that read both sides as arithmetic, where an
+# assignment (`x=HOME=1`) runs.
+_NUMERIC_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+_ARITHMETIC_TARGET_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)")
 
 # Loop headers and builtins that assign the operand at this position:
 # `for NAME in ...`, `select NAME in ...`, `getopts optstring NAME`.
@@ -640,7 +652,10 @@ _OPAQUE = ("$", "`", "{", "}")
 # guarded verb -- `FOO=$(...) pytest -q` reached the guard as a bare
 # `pytest -q`. So the whole string is checked for one, whenever a guarded verb
 # is anywhere in it.
-_SUBSTITUTION_RE = re.compile(r"\$\(|`")
+#
+# `$[...]` is the legacy spelling of `$((...))`, which assigns inside the
+# brackets (`echo $[HOME=7]; git log -p`), so it is refused the same way.
+_SUBSTITUTION_RE = re.compile(r"\$\(|\$\[|`")
 _GUARDED_WORD_RE = re.compile(r"\b(py\.?test|git)\b")
 
 # A guarded name the shell builds before it looks it up. Bash takes quotes,
@@ -1833,6 +1848,15 @@ def _changes_the_environment(words: list[str]) -> str | None:
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
+    # `exec {HOME}>/dev/null` assigns a descriptor number to HOME, and every
+    # name in a subscript is read as assigned, as for `let`.
+    for word in words:
+        matched = _DESCRIPTOR_VARIABLE_RE.match(word)
+        if matched:
+            assigned += re.findall(r"[A-Za-z_][A-Za-z0-9_]*", matched.group(1))
+    # `[[ x=HOME=1 -eq 1 ]]` evaluates both sides as arithmetic.
+    if words[:1] == ["[["] and _NUMERIC_TESTS.intersection(words):
+        assigned += _ARITHMETIC_TARGET_RE.findall(" ".join(words[1:]))
     for name in assigned:
         name = re.match(r"[A-Za-z0-9_]*", name).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -1945,7 +1969,7 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         if name == "getopts" and args[:1] == ["--"]:
             args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
-    if name == "let":
+    if name in ("let", "local"):
         return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
     if name == "printf":
         # `-v NAME` or `-vNAME`; printf takes no other option.
@@ -1958,14 +1982,15 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
     remaining = iter(args)
     for word in remaining:
         if not word.startswith("-"):
-            names.append(word)
+            if name != "wait":
+                names.append(word)
             continue
         # Letters are options until the first that takes a value, which is
         # the rest of the word or, when nothing is attached, the next word.
         for k, letter in enumerate(word[1:], start=2):
             if letter in valued:
                 value = word[k:] or next(remaining, "")
-                if letter == "a":
+                if letter == "a" or name == "wait":
                     names.append(value)
                 break
     return names
