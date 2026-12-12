@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -148,6 +149,27 @@ def test_a_tag_with_no_patch_number_is_refused_rather_than_guessed(tmp_path: Pat
     assert result.stdout == ""
 
 
+def test_outside_a_git_repository_deriving_is_refused(tmp_path: Path):
+    """With no tags to read, the script stops instead of starting the month at .0."""
+    work = tmp_path / "work"
+    (work / "scripts").mkdir(parents=True)
+    shutil.copy2(_SCRIPT, work / "scripts" / "next_version.py")
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)}
+
+    result = subprocess.run(
+        [sys.executable, "scripts/next_version.py", "--date=2026-10-15"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+    assert result.returncode == 1
+    assert "::error::git tag --list failed: " in result.stderr
+    assert "not a git repository" in result.stderr
+    assert result.stdout == ""
+
+
 def test_the_date_defaults_to_today_in_utc(tmp_path: Path):
     import datetime
 
@@ -240,6 +262,20 @@ def test_write_refuses_a_pyproject_with_no_version_line(tmp_path: Path):
     assert result.returncode == 1
     assert "::error::no `version" in result.stderr
     assert result.stdout == ""
+
+
+def test_write_refuses_a_pyproject_with_no_project_table(tmp_path: Path):
+    """A `version` line in some other table is not taken for the project's."""
+    work = _repo(tmp_path, [])
+    text = '[tool.other]\nversion = "1.0"\n'
+    (work / "pyproject.toml").write_text(text, encoding="utf-8")
+
+    result = _script(work, "--write")
+
+    assert result.returncode == 1
+    assert "::error::pyproject.toml has no [project] table" in result.stderr
+    assert result.stdout == ""
+    assert (work / "pyproject.toml").read_text(encoding="utf-8") == text
 
 
 def test_without_write_nothing_changes(tmp_path: Path):
