@@ -136,8 +136,9 @@ The same workflow opens `Scheduled run failing: Release MCPB` or
 `Scheduled run failing: Agent audit trail` when a scheduled run of either
 monthly workflow fails or ends cancelled, and comments on that issue while it is
 open. A failed monthly release most often means main still carries the last
-release's version: run `Release MCPB` with `prepare`, merge the version-bump
-pull request, then run it again. `Nightly compliance` opens its own drift issue.
+release's version: open the version-bump pull request (with `prepare`, or
+yourself as in [A version-bump pull request without `prepare`](#a-version-bump-pull-request-without-prepare)),
+merge it, then run the release again. `Nightly compliance` opens its own drift issue.
 
 Close it yourself once `main` is green again. Each later red push to `main`
 adds a comment with that run's link.
@@ -177,7 +178,7 @@ rules are in [CONTRIBUTING.md](../CONTRIBUTING.md#releases).
 | `Decide whether to release` | not an error; the summary says `No release` | Nothing under `goodreads_mcp/` changed since the last release. Run by hand with `force` if you want one. |
 | `Require a green test check on this commit` | `Not releasing - the 'test' check ... is not green` or `no successful 'test' check` | See [`test` is red](#test-is-red). A commit pushed with `github.token`, such as the `prepare` branch, has no `test` run. |
 | `Read the version from pyproject.toml` / `Check manifest.json matches pyproject.toml` | version not CalVer, or asked for a different version than the file carries, or the two files differ | Fix through a pull request. This workflow tags what `main` carries and never changes the version. |
-| `Validate the version` | tag already exists, not newer than the last release, or suffix and `prerelease` disagree | Run `prepare` for the next version, merge its pull request, then release. |
+| `Validate the version` | tag already exists, not newer than the last release, or suffix and `prerelease` disagree | Open the version-bump pull request for the next version (run `prepare`, or see [A version-bump pull request without `prepare`](#a-version-bump-pull-request-without-prepare)), merge it, then release. |
 | `Check the bundle is the one build-mcpb packed` | `the artifact was replaced after it was uploaded` | Treat as a security event. Do not re-run until you know why; see [SECURITY-AI.md](SECURITY-AI.md). |
 
 If the run failed after `Tag the approved commit`, re-run the failed job; it
@@ -185,6 +186,28 @@ finishes that release instead of refusing the tag (CONTRIBUTING.md).
 
 To check everything without publishing: `gh workflow run release.yml --ref main
 -f dry_run=true` (this starts a run; it tags and publishes nothing).
+
+### A version-bump pull request without `prepare`
+
+The hive may open the version-bump pull request itself, without a `prepare`
+run, under the AGENTS.md standing decision "Version bump for a scheduled
+release". It picks the number with the script `prepare` runs,
+[`scripts/next_version.py`](../scripts/next_version.py), so the two cannot
+disagree: this month's line if it has no stable release yet, otherwise the
+next patch in it. From an up-to-date `main`, with the tags fetched:
+
+```bash
+git fetch --tags origin
+git switch --create release/"$(python3 scripts/next_version.py)" origin/main
+python3 scripts/next_version.py --write   # sets pyproject.toml and manifest.json, prints the version
+git diff -- pyproject.toml manifest.json
+```
+
+Commit the two files as `chore(release): <version>`, push the branch, and open
+the pull request with the same title. It is reviewed and merged like any other.
+If `scripts/next_version.py` refuses (`Tag <version> already exists`) or
+changes nothing, `main` already carries an unreleased version: run the release
+instead.
 
 ## `ai-fix.yml` runs
 

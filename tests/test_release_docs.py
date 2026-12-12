@@ -287,9 +287,15 @@ def test_every_example_version_is_calver_by_the_workflows_own_pattern(path):
 
 
 def test_the_pattern_is_the_one_both_jobs_apply():
-    for job in (_prepare_job(), _release_job()):
-        uses = [s.name for s in job.steps if "$CALVER_PATTERN" in (s.run or "")]
-        assert uses, f"the {job.job} job never applies CALVER_PATTERN"
+    """`release` applies the env pattern; `prepare` applies it through scripts/next_version.py."""
+    uses = [s.name for s in _release_job().steps if "$CALVER_PATTERN" in (s.run or "")]
+    assert uses, "the release job never applies CALVER_PATTERN"
+
+    calls = [s.name for s in _prepare_job().steps if "python3 scripts/next_version.py" in (s.run or "")]
+    assert calls, "the prepare job no longer picks the version with scripts/next_version.py"
+    script = (_ROOT / "scripts" / "next_version.py").read_text(encoding="utf-8")
+    match = re.search(r'^CALVER_PATTERN = r"(.+)"$', script, re.M)
+    assert match and match.group(1) == _calver().pattern, "scripts/next_version.py checks another pattern"
 
 
 # --------------------------------------------------------------------------
@@ -302,7 +308,11 @@ _CHANGES_THE_VERSION = re.compile(
     re.I,
 )
 
-# Paragraphs that talk about changing the version without naming `prepare`,
+# The two routes a version change may name: the `prepare` run, or the script it
+# runs, which the hive runs itself to open the same pull request (#533).
+_VERSION_ROUTES = ("`prepare`", "scripts/next_version.py")
+
+# Paragraphs that talk about changing the version without naming either route,
 # because they state the rule from the other side. File, and a phrase from the
 # paragraph.
 _STATES_IT_NEGATIVELY = {
@@ -328,16 +338,20 @@ def _paragraphs() -> list[tuple[str, str]]:
 
 
 def test_every_page_that_says_who_changes_the_version_names_prepare():
-    """The PR template said "bumped together (if publishing a release)"."""
+    """The PR template said "bumped together (if publishing a release)".
+
+    A paragraph may name `scripts/next_version.py` instead: the hive's route
+    to the same version-bump pull request (#533), with the same rule.
+    """
     paragraphs = _paragraphs()
     assert len(paragraphs) >= 4, "the sweep matched almost nothing; check the regex"
     for rel, paragraph in paragraphs:
-        if "`prepare`" in paragraph:
+        if any(route in paragraph for route in _VERSION_ROUTES):
             continue
         exempt = _STATES_IT_NEGATIVELY.get(rel)
         assert exempt and exempt in paragraph, (
             f"{rel} talks about changing the version without naming the `prepare` "
-            f"run that is the only place it changes: {paragraph[:160]!r}"
+            f"run or scripts/next_version.py, the only routes it changes by: {paragraph[:160]!r}"
         )
 
 

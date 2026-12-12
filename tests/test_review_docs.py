@@ -470,6 +470,7 @@ _COMMANDS = {
     "pytest -q": "ci.yml runs pytest",
     "uv run": "test_the_manifest_launches_with_uv_run",
     "mcpb pack": "release.yml",
+    "scripts/next_version.py --write": "test_next_version.py",
 }
 
 

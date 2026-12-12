@@ -111,6 +111,8 @@
   joined: tests/test_ai_ops_runbook.py
 ## A release run refused
   joined: tests/test_ai_ops_runbook.py
+### A version-bump pull request without `prepare`
+  joined: tests/test_next_version.py
 ## `ai-fix.yml` runs
   joined: tests/test_ai_ops_runbook.py
 ## An agent PR misbehaves

@@ -89,6 +89,7 @@ _RELEASE = _ROOT / ".github" / "workflows" / "release.yml"
 _RELEASE_TEXT = _RELEASE.read_text(encoding="utf-8")
 _PYPROJECT = _ROOT / "pyproject.toml"
 _MANIFEST = _ROOT / "manifest.json"
+_NEXT_VERSION_SCRIPT = _ROOT / "scripts" / "next_version.py"
 _RUBRIC = _ROOT / "docs" / "review-rubric.md"
 
 # The release job's steps. Names are the workflow's own.
@@ -267,7 +268,9 @@ def test_the_calver_pattern_accepts_exactly_the_documented_shape(tmp_path: Path,
 def test_the_pattern_is_never_applied_line_by_line():
     """`grep -E` would pass "2026.10.0<newline>anything" on its first line."""
     bodies = "".join(step.run or "" for workflow in (_WORKFLOW, _PREPARE) for step in workflow.steps)
-    assert bodies.count("=~ $CALVER_PATTERN ]]") == 4
+    # prepare applies it inside scripts/next_version.py, with re.fullmatch;
+    # tests/test_next_version.py pins that copy and its newline handling.
+    assert bodies.count("=~ $CALVER_PATTERN ]]") == 3
     assert not re.search(r"grep[^\n]*CALVER_PATTERN", bodies)
 
 
@@ -1395,16 +1398,24 @@ def test_the_summary_says_whether_anything_was_published(tmp_path: Path, dry_run
 # --------------------------------------------------------------------------
 
 
+def _with_next_version_script(work: Path) -> None:
+    """The prepare steps run scripts/next_version.py from the checkout; give the temp repo this one."""
+    (work / "scripts").mkdir(exist_ok=True)
+    shutil.copy2(_NEXT_VERSION_SCRIPT, work / "scripts" / "next_version.py")
+
+
 def _next_version(
     tmp_path: Path, tags: list[str], given: str = "", month: str = "10"
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
     work = _repo_with_remote(tmp_path)
+    _with_next_version_script(work)
     for tag in tags:
         _git(work, "tag", tag)
     stubs = tmp_path / "bin"
     stubs.mkdir()
-    # `date -u +%Y` and `date -u +%-m`, pinned so the test does not move with the calendar.
-    _write_stub(stubs, "date", f'case "$2" in +%Y) echo 2026 ;; +%-m) echo {month} ;; *) exit 9 ;; esac\n')
+    # The script reads today's date in UTC. A `python3` that adds --date pins
+    # it, so the test does not move with the calendar.
+    _write_stub(stubs, "python3", f'exec "{sys.executable}" "$@" --date=2026-{int(month):02d}-15\n')
     output = work / "github_output"
     result = _run(
         _PREPARE.body(_NEXT_STEP),
@@ -1468,9 +1479,8 @@ def test_prepare_refuses_a_version_that_is_already_tagged(tmp_path: Path):
 
 
 def _bump(work: Path, python_shim: Path, version: str) -> subprocess.CompletedProcess[str]:
-    if shutil.which("jq") is None:
-        pytest.skip("jq is not installed")
     pytest.importorskip("tomllib")
+    _with_next_version_script(work)
     return _run(_PREPARE.body(_BUMP_STEP), work, path_dirs=[python_shim], env={"VERSION": version})
 
 

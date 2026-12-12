@@ -39,7 +39,9 @@ Covers: new or changed `@mcp.tool` functions; `_MAX_*` / `_PAGE_SIZE` caps;
   `goodreads_mcp/` taken by a test or carrying the no-branch pragma (see AGENTS.md, Testing)
 - Return-shape changes noted in `README.md` and the `server.py` docstring list
 - Version bumps applied to `pyproject.toml` **and** `manifest.json` together,
-  in the release pull request opened from the branch the `prepare` run pushes. The version is CalVer
+  in the release pull request opened from the branch the `prepare` run pushes,
+  or opened by the hive after it runs `scripts/next_version.py --write`, the
+  script `prepare` uses to pick the number. The version is CalVer
   (`YYYY.M.PATCH`); merging that pull request is what approves the number,
   and the release workflow tags it and never sets it
 - Workflow changes: state what was verified and what couldn't be (a cron
