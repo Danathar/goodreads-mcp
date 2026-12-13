@@ -1116,8 +1116,8 @@ def _split_redirections(
     along with its operand; every other form is collected, spelled the way it
     was written so the refusal can quote it.
 
-    With `drop_substitutions`, the words after a `<(` or `>(` are dropped too:
-    the lexer leaves the commands inside a process substitution in the
+    With `drop_substitutions`, a `<(` or `>(` is skipped through its matching
+    `)`, and the words after it are kept: the lexer leaves the commands inside a process substitution in the
     segment, but they run in a subshell and are not operands of the command
     (`read -r x < <(echo "$y")` reads `x`, not `echo` and `$y`).
     """
@@ -1128,8 +1128,19 @@ def _split_redirections(
     while i < len(words):
         token = words[i]
         nxt = words[i + 1] if i + 1 < len(words) else ""
-        if drop_substitutions and (token in _PROCESS_OPENERS or nxt in _PROCESS_OPENERS):
-            break
+        if drop_substitutions and (
+            token in _PROCESS_OPENERS or (nxt in _PROCESS_OPENERS and _is_operator(token))
+        ):
+            # Skip the substitution alone -- the operator in front of it (if
+            # any) and everything through its matching `)` -- and go on: the
+            # words after it are still operands (`unset A <(:) B`).
+            i += 1 if token in _PROCESS_OPENERS else 2
+            depth = 1
+            while i < len(words) and depth:
+                if _is_operator(words[i]):
+                    depth += words[i].count("(") - words[i].count(")")
+                i += 1
+            continue
         if _is_operator(token):
             if token in _FD_DUP and (nxt.isdigit() or nxt == "-"):
                 if out and out[-1].isdigit():
