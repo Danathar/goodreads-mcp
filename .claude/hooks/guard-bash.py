@@ -1072,11 +1072,31 @@ def _tokenise(command: str) -> list[str]:
     # word. Dropping the rest of `--ignore=z#z /tmp/evil.py` would hide from
     # the guard exactly the part the shell goes on to run.
     lexer.commenters = ""
-    return list(lexer)
+    tokens = list(lexer)
+    # Quote removal makes a quoted or escaped `'<('` or `')'` the same token
+    # as the real operator. On the joined reading, where `<(` opens a
+    # substitution and `)` closes one, keep such a word as it was typed so it
+    # is a plain word: `local '<(' $n=/tmp` still assigns `$n` in bash.
+    # `_raw_tokens` splits the same way and keeps each word as typed, so the
+    # two line up word for word. Even if they did not, only the joined reading
+    # would read them; the plain reading keeps main's tokens unchanged.
+    if _split_mode == "joined":
+        tokens = [
+            typed if _is_paren_operator(token) else token
+            for token, typed in zip(tokens, _raw_tokens(command))
+        ]
+    return tokens
 
 
 def _is_operator(token: str) -> bool:
     return bool(token) and all(ch in _PUNCTUATION for ch in token)
+
+
+def _is_paren_operator(token: str) -> bool:
+    """An operator with a `(` or `)` in it: the ones that open or close a
+    substitution. Other quoted punctuation, such as a backslash-newline that
+    bash removes, keeps its operator token."""
+    return _is_operator(token) and ("(" in token or ")" in token)
 
 
 def _is_redirection(token: str) -> bool:

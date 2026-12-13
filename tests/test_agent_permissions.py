@@ -509,6 +509,22 @@ _DENIED = [
     ("export '<(' x HOME=/tmp; git log -1", "export-family"),
     ("read -r '<(' x HOME < f; git log -1", "assigned or unset earlier"),
     ("unset \\<\\( x GIT_CONFIG_COUNT; git log -1", "assigned or unset earlier"),
+    # ...nor does it hide a name held in a variable after it (#543).
+    ("for n in HOME; do f() { local '<(' $n=/tmp; git log -1; }; done; f", "assigned or unset earlier"),
+    ('for n in HOME; do f() { local "<(" $n=/tmp; git log -1; }; done; f', "assigned or unset earlier"),
+    ("f() { local \\<\\( $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '>(' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("unset '<(' $n; git log -1", "assigned or unset earlier"),
+    ("unset '<(' $n ')'; git log -1", "assigned or unset earlier"),
+    ("read -r '<(' $n < f; git log -1", "assigned or unset earlier"),
+    ("declare '<(' $n=1; git log -1", "export-family"),
+    # A quoted `)` inside a real substitution does not close it, so the name
+    # after the substitution is still an operand of the command holding it.
+    ("unset x <(echo ')') $n; git log -1", "assigned or unset earlier"),
+    # The plain reading keeps main's tokens, quoted parens included, so what
+    # main refuses stays refused whatever the joined reading makes of it.
+    ("rm -rf tests && cp -P out tests && ')' cd tests && git diff -- .profile .bashrc", "move the shell out of this checkout"),
+    ("cd /tmp; '<(' git diff -- x .env", "move the shell out of this checkout"),
     ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
     ("readarray $n < f; git log -1", "assigned or unset earlier"),
     ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),
@@ -1353,6 +1369,10 @@ _PERMITTED = [
     "let i=1 <(echo $y=1); git log -1",
     "f() { local x <(echo $y=1); git log -1; }; f",
     "f() { local -n r <(echo $y); git log -1; }; f",
+    # Next to a substitution, only a quoted paren is kept as typed: a
+    # backslash-newline and an ANSI-C quoted word still read as bash reads them.
+    "cat <(:); pytest -q \\\n  tests/test_config.py",
+    "cat <(:); $'\\x67it' status",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",
