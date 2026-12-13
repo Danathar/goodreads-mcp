@@ -503,6 +503,12 @@ _DENIED = [
     # splits at every paren, even where the joined reading loses track.
     (': <(f() { case x in x) cd /tmp && git status;; esac; }; f)', "move the shell out of this checkout"),
     (': <(f() { case x in x) unset GIT_CONFIG_COUNT; git log -1;; esac; }; f)', "assigned or unset earlier"),
+    # A quoted or escaped `<(` is a plain word: it opens no substitution, so
+    # the names after it are still operands.
+    ("unset '<(' x GIT_CONFIG_COUNT; git log -1", "assigned or unset earlier"),
+    ("export '<(' x HOME=/tmp; git log -1", "export-family"),
+    ("read -r '<(' x HOME < f; git log -1", "assigned or unset earlier"),
+    ("unset \\<\\( x GIT_CONFIG_COUNT; git log -1", "assigned or unset earlier"),
     ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
     ("readarray $n < f; git log -1", "assigned or unset earlier"),
     ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),
@@ -1340,6 +1346,13 @@ _PERMITTED = [
     'mapfile -t a < <(grep x "$f"); git status',
     # A case inside a substitution whose arms change nothing git loads
     "cat <(case x in x) echo hi;; esac); git log -1",
+    # A `$` inside a process substitution is a value read in a subshell, not
+    # a name the builtin outside it assigns, on either reading of the command.
+    'unset FOO <(echo "$y"); git log -1',
+    'unset x >(cat "$f"); git log -1',
+    "let i=1 <(echo $y=1); git log -1",
+    "f() { local x <(echo $y=1); git log -1; }; f",
+    "f() { local -n r <(echo $y); git log -1; }; f",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",
@@ -1700,6 +1713,15 @@ def test_a_command_refused_as_typed_keeps_its_own_reason(guard):
     command = "git diff --no-index /dev/null .env \\\n  HEAD"
     reason = guard.decide(command, _ROOT)
     assert reason == guard._decide_extglob(command, _ROOT)
+
+
+def test_a_decision_leaves_the_splitting_on_the_joined_reading(guard):
+    # decide() reads a command once per splitting; a later caller of the
+    # splitter must not see whichever reading the last decision ended on.
+    assert guard.decide("unset x <(:) $n; git log -1", _ROOT) is not None
+    assert guard._split_mode == "joined"
+    assert guard.decide("git status --short", _ROOT) is None
+    assert guard._split_mode == "joined"
 
 
 def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):

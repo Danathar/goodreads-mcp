@@ -1087,7 +1087,7 @@ def _is_redirection(token: str) -> bool:
 # Which splitting `_simple_commands` uses on this pass of `decide()`. The
 # guard runs every check twice and refuses when either pass refuses (see
 # `decide`), so a gap in one splitting is covered by the other.
-_split_mode = "joined"
+_split_mode: str = "joined"
 
 
 def _simple_commands(tokens: list[str]) -> list[list[str]]:
@@ -1192,9 +1192,7 @@ def _simple_commands_joined(tokens: list[str]) -> list[list[str]]:
 _PROCESS_OPENERS = ("<(", ">(")
 
 
-def _split_redirections(
-    words: list[str], *, drop_substitutions: bool = False
-) -> tuple[list[str], list[str]]:
+def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
     """Separate a simple command's words from the redirections written in it.
 
     Returned rather than refused on the spot, because the reason names the
@@ -1209,11 +1207,6 @@ def _split_redirections(
     A file-descriptor duplication (`2>&1`, `>&-`) names no path and is dropped
     along with its operand; every other form is collected, spelled the way it
     was written so the refusal can quote it.
-
-    With `drop_substitutions`, a `<(` or `>(` is skipped through its matching
-    `)`, and the words after it are kept: the lexer leaves the commands inside a process substitution in the
-    segment, but they run in a subshell and are not operands of the command
-    (`read -r x < <(echo "$y")` reads `x`, not `echo` and `$y`).
     """
 
     out: list[str] = []
@@ -1221,21 +1214,8 @@ def _split_redirections(
     i = 0
     while i < len(words):
         token = words[i]
-        nxt = words[i + 1] if i + 1 < len(words) else ""
-        if drop_substitutions and (
-            token in _PROCESS_OPENERS or (nxt in _PROCESS_OPENERS and _is_operator(token))
-        ):
-            # Skip the substitution alone -- the operator in front of it (if
-            # any) and everything through its matching `)` -- and go on: the
-            # words after it are still operands (`unset A <(:) B`).
-            i += 1 if token in _PROCESS_OPENERS else 2
-            depth = 1
-            while i < len(words) and depth:
-                if _is_operator(words[i]):
-                    depth += words[i].count("(") - words[i].count(")")
-                i += 1
-            continue
         if _is_operator(token):
+            nxt = words[i + 1] if i + 1 < len(words) else ""
             if token in _FD_DUP and (nxt.isdigit() or nxt == "-"):
                 if out and out[-1].isdigit():
                     out.pop()  # the `2` of `2>&1`
@@ -2025,17 +2005,20 @@ def _changes_the_environment(words: list[str]) -> str | None:
         return next((name for name in names if name not in SAFE_ENV), None)
     if words and words[0] == "unset":
         # `unset $n` may take GIT_CONFIG_COUNT away under another name (#543).
-        if any("$" in word for word in words[1:]):
+        if _split_mode == "joined" and any("$" in word for word in words[1:]):
             return _VARIABLE_NAME
         return next((word for word in words[1:] if word.startswith("GIT_CONFIG")), None)
     # A builtin, a loop or an arithmetic expression that assigns a name a
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
-    if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
-        return _VARIABLE_NAME
-    if any(_INDIRECT_DEFAULT_RE.search(word) for word in words):
-        return _VARIABLE_NAME
+    # This change's own rules (#543) apply on the joined reading only, so the
+    # plain reading stays main's and the two together only add refusals.
+    if _split_mode == "joined":
+        if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
+            return _VARIABLE_NAME
+        if any(_INDIRECT_DEFAULT_RE.search(word) for word in words):
+            return _VARIABLE_NAME
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
     return _loaded_name(assigned)
 
@@ -2049,6 +2032,10 @@ def _loaded_name(assigned: list[str]) -> str | None:
     for name in assigned:
         word = name
         if word in _NAME_MARKERS:
+            # The variable-held name is this change's own rule, applied on the
+            # joined reading only; the plain reading is main's (see `decide`).
+            if word == _VARIABLE_NAME and _split_mode == "plain":
+                continue
             return word
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -2164,7 +2151,7 @@ def _command_words(words: list[str]) -> list[str]:
     `then` there and nothing to judge.
     """
 
-    words, _ = _split_redirections(words, drop_substitutions=True)
+    words, _ = _split_redirections(words)
     i = 0
     while i < len(words) and words[i] in _LEADING_KEYWORDS:
         i += 1
@@ -2661,13 +2648,15 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
         # `unset`). Neither alone sees everything: the joined reading folded a
         # `case` arm inside `<(...)` into the outer command, which the plain one
         # checks on its own. Refusing when either refuses means the joined
-        # reading can only ever add refusals to the plain one. The two
-        # readings differ only where a `(` is, written or produced by an
-        # escape the decoding expands, so a command with neither is read once:
-        # a second reading costs a whole decision out of the shared budget.
+        # reading can only ever add refusals to the plain one. The joined
+        # reading also carries this change's own rule for a name held in a
+        # variable (#543), which needs a `$`. The readings differ only where a
+        # `(` or a `$` is, written or produced by an escape the decoding
+        # expands, so a command with none of them is read once: a second
+        # reading costs a whole decision out of the shared budget.
         _split_mode = "plain"
         reason = _decide_uncommented(command, cwd)
-        if reason is not None or ("(" not in command and "\\" not in command):
+        if reason is not None or not any(c in command for c in "($\\"):
             return reason
         _split_mode = "joined"
         return _decide_uncommented(command, cwd)
@@ -2678,6 +2667,7 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     finally:
         if outermost:
             _deadline = None
+            _split_mode = "joined"
 
 
 def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
