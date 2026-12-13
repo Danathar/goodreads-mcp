@@ -377,6 +377,10 @@ _DENIED = [
     # `wait -p`, `local`, a legacy `$[ ]` expansion, a `{NAME}` descriptor
     # redirection and a `[[ ]]` number comparison assign a name too (#538).
     ("wait -p PATH; git log -1", "assigned or unset earlier"),
+    (": HOME=1; (( $_ )); git log -1", "assigned or unset earlier"),
+    (": HOME=1; [[ $_ -eq 1 ]]; git log -1", "assigned or unset earlier"),
+    (": HOME=1; echo $[ $_ ]; git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; (( $1 )); git log -1", "assigned or unset earlier"),
     ("wait -pHOME; git log -1", "assigned or unset earlier"),
     ("wait -n -fp GIT_CONFIG_COUNT; git log -p", "assigned or unset earlier"),
     # A subscript is arithmetic wherever bash evaluates it, so it assigns too

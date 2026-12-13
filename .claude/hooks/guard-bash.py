@@ -288,6 +288,13 @@ _ARITHMETIC_EXPANSION_START_RE = re.compile(
     r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?(?=\[|:(?![-=+?]))"
 )
 
+# `$_`, `$1`, `${1}`, `${_}`, `$@` and `$*`: values the guard cannot see.
+_SPECIAL_EXPANSION_RE = re.compile(
+    r"\$(?:[0-9@*]|_(?![A-Za-z0-9_])|\{[#!]?(?:[0-9]+|_|[@*])[\]}:\[#%/^,@-])"
+)
+_UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
+
+
 def _expansion_arithmetic(match: re.Match) -> str:
     """The text of an expansion that bash reads as arithmetic.
 
@@ -1889,6 +1896,8 @@ def _loaded_name(assigned: list[str]) -> str | None:
     """
     for name in assigned:
         word = name
+        if word == _UNKNOWN_EXPANSION:
+            return word
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
             return name
@@ -1904,12 +1913,18 @@ def _loaded_name(assigned: list[str]) -> str | None:
 def _arithmetic_names(text: str) -> list[str]:
     """Every name in text read as an arithmetic expression, where bash may
     assign it (`HOME=7`, `a[HOME=1]`, `x=HOME=1`). A name behind `$` is
-    expanded, not assigned, so it is left out.
+    expanded, not assigned, so it is left out, except `$_`, a positional
+    parameter or `$@`/`$*`: bash evaluates the value they hold, which this
+    guard cannot see (`: HOME=1; (( $_ ))` assigns HOME), so they yield
+    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name.
     """
-    return re.findall(
+    names = re.findall(
         r"[A-Za-z_][A-Za-z0-9_]*",
         _EXPANSION_RE.sub(lambda match: f" {_expansion_arithmetic(match)} ", text),
     )
+    if _SPECIAL_EXPANSION_RE.search(text):
+        names.append(_UNKNOWN_EXPANSION)
+    return names
 
 
 def _descriptor_variable(words: list[str]) -> str | None:
@@ -1933,8 +1948,8 @@ def _descriptor_variable(words: list[str]) -> str | None:
 def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
     """A loaded name an arithmetic expression anywhere in the string assigns.
 
-    Two places bash reads arithmetic are found in the whole string rather
-    than in one simple command, because neither stays inside one:
+    These places bash reads arithmetic are found in the whole string rather
+    than in one simple command, because none stays inside one:
 
     * a legacy `$[ ... ]` expansion is one word to bash however many `;`,
       `&&` or spaces it holds (`echo $[ 1 && 1,HOME=2 ]`), so every name after
@@ -1942,11 +1957,18 @@ def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
     * the two operands of a `[[ ]]` number comparison (`-eq`, `-lt`, ...) are
       the words either side of it, and an `&&` or `||` inside one `[[ ]]`
       splits it into two commands here (`[[ 0 -eq 1 || HOME=3 -eq 3 ]]`), so
-      each comparison is read from the tokens wherever it is.
+      each comparison is read from the tokens wherever it is;
+    * the operand of `-v` or `-R` in a `[[ ]]`, `[ ]` or `test` is read, since
+      its subscript is arithmetic (`[[ -v a[HOME=1] ]]`);
+    * everything after the first `${name:` offset or `${name[` subscript is
+      read to the end of the string, so a nested `${ }` cannot end it early;
+    * everything after the first `((` is read to the end of the string.
 
     Neither changes how the string is split into commands, so no command is
     hidden from the other checks. The name counts for every guarded command
-    in the string, even one before it: the over-refusing direction.
+    in the string, even one before it: the over-refusing direction. A loaded
+    name in a later plain word is therefore reported too (`echo ${x:0}; git
+    log -1 --grep=HOME`).
     """
     pairs = list(zip(tokens, tokens[1:]))
     operands = [left for left, right in pairs if right in _NUMBER_TESTS]
