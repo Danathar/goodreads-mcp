@@ -386,6 +386,9 @@ _DENIED = [
     # A subscript is arithmetic wherever bash evaluates it, so it assigns too
     ("sleep 0 & wait -n -p 'a[HOME=1]'; git log -p", "assigned or unset earlier"),
     ("read 'a[HOME=1]' <<< x; git log -p", "assigned or unset earlier"),
+    # A subscript that assigns nothing must not end the search: HOME still
+    # follows it as a name of its own
+    ("read 'a[0]' HOME <<< x; git log -p", "assigned or unset earlier"),
     ("printf -v 'a[HOME=1]' x; git log -p", "assigned or unset earlier"),
     ("echo ${x:HOME=1}; git log -p", "assigned or unset earlier"),
     ("echo $[ $1HOME=2 ]; git log -1", "assigned or unset earlier"),

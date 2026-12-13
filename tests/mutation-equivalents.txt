@@ -123,3 +123,15 @@ line: 1659
 was: publisher = published.group(2) or None
 now: publisher = published.group(2)
 why: the row text is stripped, so "by" with nothing after it leaves the by-group unmatched (None); a matched group always holds at least one character
+
+file: .claude/hooks/guard-bash.py
+line: 306
+was: return match.group(2) or ""
+now: return match.group(2)
+why: an unmatched group gives None, which the caller pastes in as the word "None"; it is not a name the guard watches, so the same names come out as loaded either way
+
+file: .claude/hooks/guard-bash.py
+line: 1906
+was: if "[" in word:
+now: if True:
+why: without "[" the text after it is empty, so it holds no name and inner is None, the same as skipping the check
