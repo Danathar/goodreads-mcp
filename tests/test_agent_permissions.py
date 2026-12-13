@@ -486,6 +486,16 @@ _DENIED = [
     ('unset x <(:)>/dev/null $n; git log -1', "assigned or unset earlier"),
     ('unset x <(echo <(:)) $n; git log -1', "assigned or unset earlier"),
     ('unset x >(:) $n; git log -1', "assigned or unset earlier"),
+    # A case pattern's `(` and `)` inside a substitution do not close it: the
+    # commands in its arms are still segments of their own, checked as such.
+    (': <(case x in x) cd /tmp && git status;; esac)', "move the shell out of this checkout"),
+    (': <(case x in (x) cd /tmp && git status;; esac)', "move the shell out of this checkout"),
+    (': <(case x in *) unset GIT_CONFIG_COUNT; git log -1;; esac)', "assigned or unset earlier"),
+    # ...and its `esac` ends that, so the substitution's own `)` still hands
+    # the words after it back to the command that holds it.
+    ('unset x <(case y in y) :;; esac) $n; git log -1', "assigned or unset earlier"),
+    # Only a `case` in command position opens one; an argument does not.
+    ('unset x <(echo case) $n; git log -1', "assigned or unset earlier"),
     ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
     ("readarray $n < f; git log -1", "assigned or unset earlier"),
     ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),
@@ -1321,6 +1331,8 @@ _PERMITTED = [
     # builtin that reads it: `$y` there is a value, not a name assigned.
     'read -r x < <(echo "$y"); git log -1',
     'mapfile -t a < <(grep x "$f"); git status',
+    # A case inside a substitution whose arms change nothing git loads
+    "cat <(case x in x) echo hi;; esac); git log -1",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",

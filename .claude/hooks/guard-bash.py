@@ -1093,12 +1093,19 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
     `)` that closes it and carries on with the words written after it.
     Splitting at that `)` made `unset x <(:) $n` two segments, and the name
     after the substitution was read by nothing.
+
+    Inside a `case ... esac` that sits in a substitution, `(` and `)` are
+    pattern punctuation, not grouping: `<(case x in x) cd /tmp;; esac)` and
+    `<(case x in (x) cd /tmp;; esac)`. There they only separate segments, as
+    every `(` and `)` did before, so a pattern's `)` cannot close the
+    substitution early and fold `cd /tmp` into another command's words.
     """
     commands: list[list[str]] = [[]]
     current = commands[0]
     # One entry per `(` still open inside a process substitution: the command
-    # to return to when its `)` arrives, and whether it was a `<(` / `>(`.
-    stack: list[tuple[list[str], bool]] = []
+    # to return to when its `)` arrives, whether it was a `<(` / `>(`, and how
+    # many `case` words opened at command position in it are still unclosed.
+    stack: list[list] = []
 
     def start() -> list[str]:
         commands.append([])
@@ -1115,9 +1122,14 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
     for token in tokens:
         if token in _PROCESS_OPENERS:
             current.append(token)
-            stack.append((current, True))
+            stack.append([current, True, 0])
             current = start()
         elif not _is_operator(token):
+            if stack and not current:
+                if token == "case":
+                    stack[-1][2] += 1
+                elif token == "esac" and stack[-1][2]:
+                    stack[-1][2] -= 1
             current.append(token)
         elif not stack:
             current = operator(token, current)
@@ -1129,13 +1141,15 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
                     continue
                 current = operator(pending, current)
                 pending = ""
-                if ch == "(":
-                    stack.append((current, False))
+                if not stack or stack[-1][2]:
+                    # Outside every substitution, or a case pattern's
+                    # punctuation inside one: a plain separator.
                     current = start()
-                elif not stack:
+                elif ch == "(":
+                    stack.append([current, False, 0])
                     current = start()
                 else:
-                    current, is_process = stack.pop()
+                    current, is_process, _ = stack.pop()
                     if is_process:
                         current.append(")")
             current = operator(pending, current)
