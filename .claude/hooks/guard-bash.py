@@ -1894,17 +1894,33 @@ def _changes_the_environment(words: list[str]) -> str | None:
         # (#543): the guard cannot see it, so a `$` in the name part of an
         # operand counts. `unset -f $fn` removes a function, and a `$` inside
         # a subscript (`a[$i]`) picks an element of the array `a`.
+        # Options end at `--` or the first word that is not one, as in bash:
+        # `unset -- -f $n` and `unset $n -f` both unset the variable `n` holds.
+        # The last of `-f` and `-v` picks what is unset.
         operands = words[1:]
-        if "-f" in [word for word in operands if word.startswith("-")]:
-            operands = [word for word in operands if word.startswith("-")]
-        return next(
-            (
-                _VARIABLE_NAME if "$" in word.partition("[")[0] else word
-                for word in operands
-                if "$" in word.partition("[")[0] or word.startswith("GIT_CONFIG")
-            ),
-            None,
-        )
+        functions = False
+        while operands and operands[0].startswith("-") and operands[0] != "-":
+            flag = operands.pop(0)
+            if flag == "--":
+                break
+            for char in flag[1:]:
+                if char in "fv":
+                    functions = char == "f"
+        if functions:
+            return None
+        for word in operands:
+            name, _, subscript = word.partition("[")
+            if "$" in name:
+                return _VARIABLE_NAME
+            if word.startswith("GIT_CONFIG"):
+                return word
+            # `unset 'a[HOME=1]'` evaluates the subscript as arithmetic and
+            # assigns HOME, even with no array `a`.
+            if subscript:
+                inner = _loaded_name(_arithmetic_names(subscript))
+                if inner:
+                    return inner
+        return None
     # A builtin, a loop or an arithmetic expression that assigns a name a
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
@@ -2665,10 +2681,14 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             if head[:1] == ["eval"]:
                 # `eval $n=/tmp` expands `$n` before eval parses the string,
                 # so with n=HOME it runs `HOME=/tmp`, an assignment.
+                # With the whole assignment held in a variable (`eval "$n"`,
+                # n='HOME=/tmp') no `=` is visible, so a `$` where a command
+                # starts counts too.
+                operands = head[2:] if head[1:2] == ["--"] else head[1:]
                 if any(
                     "=" in word and "$" in word.partition("=")[0]
-                    for word in head[1:]
-                ):
+                    for word in operands
+                ) or re.search(r"(?:^|[;&|(\n])\s*\$", " ".join(operands)):
                     raise Denied(
                         "`eval` of a word whose name is held in a variable "
                         "assigns a name the guard cannot see: "
