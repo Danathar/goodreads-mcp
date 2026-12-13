@@ -715,6 +715,11 @@ class ArithmeticSpanTests(unittest.TestCase):
         "echo a$$[ 1 ; HOME=/tmp/x ; git log -p ; echo ]",
         "echo $$$[ 1 && 1,HOME=2 ] ; git log -p",
         "echo \\$$[ 1 && 1,HOME=2 ] ; git log -p",
+        # A `[[` after `in`, `|` or `;;` is a case pattern, not a test: no span
+        # opens there, so the git command in the next arm is still checked.
+        "case a in\n[[) ;;\na) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
+        "case a in\n[[) ;;\na) HOME=/tmp/x; git log -p ;; esac ; echo ]]",
+        "case a in a|[[) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
     )
     ALLOWED = (
         "echo $[ 1 + 2 ]; git log -p",
