@@ -1414,6 +1414,8 @@ _PERMITTED = [
     "f() { local name=$PWD; git log -1; }; f",
     "f() { local -r x=$PWD; git log -1; }; f",
     "source ./env.sh; echo ok",
+    # A `time -p` with nothing after it times nothing and sources nothing.
+    "time -p; git log -1",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",
