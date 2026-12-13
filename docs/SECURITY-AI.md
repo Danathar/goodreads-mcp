@@ -234,7 +234,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   variable: a `$` in the name these builtins assign (`local $n=x`,
   `read HO$n`, `printf -v $n`, `wait -p $n`), a `$` expansion before an
   arithmetic assignment operator or next to `++` or `--` (`(( $n = 1 ))`,
-  `let ${n}ME=1`), and `unset $n`.
+  `let ${n}ME=1`), `unset $n`, and `${!n:=x}` or `${!n=x}`, which assigns the
+  variable `n` names. `wait` reads only `-p NAME` as a name: its plain operands
+  are job ids, so `wait HOME; git log -1` is allowed.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.

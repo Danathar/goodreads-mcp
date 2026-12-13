@@ -1323,6 +1323,9 @@ _PERMITTED = [
     # A `$` read as a value, not as the name assigned, stays allowed (#543)
     "let i=$i+1; git log -1",
     "wait $pid; git log -1",
+    # `wait` operands are job ids and assign nothing; only `-p NAME` does
+    "wait HOME; git log -1",
+    "wait GIT_CONFIG_COUNT; git log -1",
     "wait $!; git log -1",
     "wait -n $pid; git log -1",
     ": ${!n}; git log -1",

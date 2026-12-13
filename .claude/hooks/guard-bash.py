@@ -301,6 +301,8 @@ _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 # operator or next to `++`/`--`, a literal tail included (`${n}ME = 1`), so
 # a comparison such as `(( $n == 1 ))` or `(( $n <= 1 ))` stays a read.
 _VARIABLE_NAME = "a name held in a variable (`local $n=x`, `read $n`)"
+# The markers for a name the guard cannot read; each stands for "a loaded name".
+_NAME_MARKERS = (_UNKNOWN_EXPANSION, _VARIABLE_NAME)
 _ASSIGNED_EXPANSION_RE = re.compile(
     r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*(?:\[[^\]]*\])?\s*"
     r"(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
@@ -1913,8 +1915,7 @@ def _changes_the_environment(words: list[str]) -> str | None:
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
-    markers = (_UNKNOWN_EXPANSION, _VARIABLE_NAME)
-    if any(word not in markers and _holds_variable(word) for word in assigned):
+    if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
         return _VARIABLE_NAME
     if any(_INDIRECT_DEFAULT_RE.search(word) for word in words):
         return _VARIABLE_NAME
@@ -1930,7 +1931,7 @@ def _loaded_name(assigned: list[str]) -> str | None:
     """
     for name in assigned:
         word = name
-        if word in (_UNKNOWN_EXPANSION, _VARIABLE_NAME):
+        if word in _NAME_MARKERS:
             return word
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -2130,6 +2131,8 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
     `local` every name in their operands, read as
     assigned whether or not it is: over-refusing is the safe direction. An
     assignment in front of the builtin (`IFS= read -r HOME`) is stepped over.
+    `wait` is the one exception: its plain operands are job ids (`wait $pid`)
+    and assign nothing, so only `-p NAME` counts.
     """
 
     while words and _ASSIGNMENT_RE.match(words[0]):
@@ -2147,9 +2150,9 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         # Every literal name, and a `$n` in an assigned position (#543).
         text = " ".join(args)
         names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
-        return names + [_VARIABLE_NAME] * bool(
-            _ASSIGNED_EXPANSION_RE.search(text.replace('"', ""))
-        )
+        if _ASSIGNED_EXPANSION_RE.search(text.replace('"', "")):
+            names.append(_VARIABLE_NAME)
+        return names
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
