@@ -258,6 +258,10 @@ _ARITHMETIC_ASSIGN_RE = re.compile(r"^(?:[-+*/%&|^]|<<|>>)?=(?!=)")
 # The legacy `$[ ... ]` arithmetic expansion, which assigns like `$(( ))`.
 _LEGACY_ARITHMETIC_RE = re.compile(r"\$\[([^\]]*)\]")
 
+# A `$[` that opens an arithmetic expansion: it follows an even run of `$`
+# (`$$` is the process ID), so in `$$[` the `[` is a plain character.
+_LEGACY_OPENER_RE = re.compile(r"(?<!\$)(?:\$\$)*\$\[")
+
 # The `[[ ]]` operators that read both their operands as arithmetic.
 _NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 
@@ -1079,13 +1083,20 @@ def _span_end(
     the typed word, not for the word as a whole: `"x"$[` and `]"z"` still open
     and close a span, and reading them as plain words let
     `echo $[ 1 && 1,HOME=2 ]"z" ; git log -p` set HOME unseen.
+    Only a `$[` after an even run of `$` (counting none) opens one: `$$` is
+    the process ID, so `echo $$[ 1 ; HOME=/tmp/x ; git log -p ; echo ]` opens
+    nothing, and reading it as a span glued the `HOME=` command to the one
+    before it.
 
     `closers` holds the indexes of the tokens that can close a `$[` and of the
     ones that can close a `[[`, found once for the whole command, so a run of
     openers with no closer is not scanned to its end from each of them.
     """
-    if "$[" in masked[start]:
-        if "]" in masked[start].rsplit("$[", 1)[1]:
+    opener = None
+    for opener in _LEGACY_OPENER_RE.finditer(masked[start]):
+        pass
+    if opener is not None:
+        if "]" in masked[start][opener.end() :]:
             return None
         found = closers[0]
     elif (

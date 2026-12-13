@@ -708,6 +708,13 @@ class ArithmeticSpanTests(unittest.TestCase):
         "echo $[ 1 && 1,HOME=2 ]'z' ; git log -p",
         "echo 'x'$[ 1 && 1,HOME=2 ] ; git log -p",
         "echo \\x$[ 1 && 1,HOME=2 ] ; git log -p",
+        # `$$` is the process ID, so `$$[` opens no arithmetic expansion; an odd
+        # run (`$$$[`) leaves a real `$[` after the `$$`.
+        "echo $$[ 1 ; HOME=/tmp/x ; git log -p ; echo ]",
+        "echo $$[ 1 ; PATH=/tmp/x ; git log -p ; echo ]",
+        "echo a$$[ 1 ; HOME=/tmp/x ; git log -p ; echo ]",
+        "echo $$$[ 1 && 1,HOME=2 ] ; git log -p",
+        "echo \\$$[ 1 && 1,HOME=2 ] ; git log -p",
     )
     ALLOWED = (
         "echo $[ 1 + 2 ]; git log -p",
@@ -718,6 +725,9 @@ class ArithmeticSpanTests(unittest.TestCase):
         "echo [[ a && b ]]; git log -p",
         "echo $[ 1 && 2 ]\"z\" ; git log -p",
         "echo \"x\"$[ 1 && 2 ] ; git log -p",
+        # A real `$[` after the process ID `$$`, and a bare `$$`, are ordinary.
+        "echo $$$[ 1 && 2 ] ; git log -p",
+        "echo $$ ; git log -p",
     )
 
     @classmethod
