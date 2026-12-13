@@ -2679,22 +2679,15 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             # commands of this shell, so what they change reaches the git
             # command after it as though typed in place (#472).
             if head[:1] == ["eval"]:
-                # `eval $n=/tmp` expands `$n` before eval parses the string,
-                # so with n=HOME it runs `HOME=/tmp`, an assignment.
-                # With the whole assignment held in a variable (`eval "$n"`,
-                # n='HOME=/tmp') no `=` is visible, so a `$` where a command
-                # starts counts too.
+                # `eval $n=/tmp` and `eval x=1 $n` expand `$n` before eval
+                # parses the string, so with n=HOME=/tmp they run an
+                # assignment the guard cannot see, wherever the `$` sits
+                # (`eval "{ $n; }"`, `eval ! $n`). Any `$` counts; like the
+                # other environment rules it refuses only when a guarded
+                # command follows, so a lone `eval "$(ssh-agent -s)"` is fine.
                 operands = head[2:] if head[1:2] == ["--"] else head[1:]
-                if any(
-                    "=" in word and "$" in word.partition("=")[0]
-                    for word in operands
-                ) or re.search(r"(?:^|[;&|(\n])\s*\$", " ".join(operands)):
-                    raise Denied(
-                        "`eval` of a word whose name is held in a variable "
-                        "assigns a name the guard cannot see: "
-                        + _VARIABLE_NAME
-                        + "; assigned or unset earlier"
-                    )
+                if any("$" in word for word in operands):
+                    changed = changed or _VARIABLE_NAME
                 text = " ".join(head[2:] if head[1:2] == ["--"] else head[1:])
                 try:
                     inner = _tokenise(text)

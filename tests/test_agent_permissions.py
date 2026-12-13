@@ -438,6 +438,11 @@ _DENIED = [
     ('let "x=$n=1"; git log -1', "assigned or unset earlier"),
     ("let x=1,$n++; git log -1", "assigned or unset earlier"),
     ("eval $n=/tmp; git log -1", "assigned or unset earlier"),
+    ('read n <<< HOME=/tmp; eval x=1 $n; git log -1', "assigned or unset earlier"),
+    ('read n <<< HOME=/tmp; eval "{ $n; }"; git log -1', "assigned or unset earlier"),
+    ('read n <<< HOME=/tmp; eval ! $n; git log -1', "assigned or unset earlier"),
+    ('read n <<< HOME=/tmp; eval "if true; then $n; fi"; git log -1', "assigned or unset earlier"),
+    ('read n <<< HOME=/tmp; eval "if $n; then :; fi"; git log -1', "assigned or unset earlier"),
     ('read -r line "$n" <<< x; git log -1', "assigned or unset earlier"),
     ("printf -v $n /tmp; git log -1", "assigned or unset earlier"),
     ("mapfile $n < README.md; git log -1", "assigned or unset earlier"),
@@ -1350,6 +1355,9 @@ _PERMITTED = [
     "git log -1; cd /tmp",
     "eval 'TZ=UTC'; git log -1",
     "eval 'unset FOO'; git status",
+    'eval "$(ssh-agent -s)"',
+    'eval "$(direnv export bash)"',
+    'eval "$cmd"',
     "command -p unset FOO; git log -1",
     # `command` with only an option after it runs nothing, and an `eval`
     # string the guard cannot parse is left to bash when it names no guarded
