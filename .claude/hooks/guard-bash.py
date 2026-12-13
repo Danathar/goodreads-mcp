@@ -302,10 +302,14 @@ _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 # a comparison such as `(( $n == 1 ))` or `(( $n <= 1 ))` stays a read.
 _VARIABLE_NAME = "a name held in a variable (`local $n=x`, `read $n`)"
 _ASSIGNED_EXPANSION_RE = re.compile(
-    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*(?:\[[^\]]*\])?\s*"
+    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*\"?(?:\[[^\]]*\]\"?)?\s*"
     r"(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
-    r"|(?:\+\+|--)\s*[A-Za-z0-9_]*\$[{A-Za-z_]"
+    r"|(?:\+\+|--)\s*\"?[A-Za-z0-9_]*\$[{A-Za-z_]"
 )
+
+# `${!n:=x}` and `${!n=x}` assign the variable whose name `n` holds, as
+# `${n:=x}` assigns `n`: with n=HOME it points HOME at x for git.
+_INDIRECT_DEFAULT_RE = re.compile(r"\$\{![^}]*?:?=")
 
 
 def _holds_variable(word: str) -> bool:
@@ -1912,6 +1916,8 @@ def _changes_the_environment(words: list[str]) -> str | None:
     markers = (_UNKNOWN_EXPANSION, _VARIABLE_NAME)
     if any(word not in markers and _holds_variable(word) for word in assigned):
         return _VARIABLE_NAME
+    if any(_INDIRECT_DEFAULT_RE.search(word) for word in words):
+        return _VARIABLE_NAME
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
     return _loaded_name(assigned)
 
@@ -2170,7 +2176,9 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
     remaining = iter(args)
     for word in remaining:
         if not word.startswith("-"):
-            names.append(word)
+            # `wait` operands are job ids (`wait $pid`); only `-p` names one.
+            if name != "wait":
+                names.append(word)
             continue
         # Letters are options until the first that takes a value, which is
         # the rest of the word or, when nothing is attached, the next word.
