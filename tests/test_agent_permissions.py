@@ -391,6 +391,12 @@ _DENIED = [
     ("echo ${x[$1HOME=1]}; git log -1", "assigned or unset earlier"),
     ("echo ${x:${y-0},HOME=1}; git log -p", "assigned or unset earlier"),
     ("echo ${x[HOME=1]}; git log -p", "assigned or unset earlier"),
+    # A default word inside arithmetic is expanded, then evaluated.
+    ("(( ${y-HOME=1} )); git log -p", "assigned or unset earlier"),
+    ("echo $[ ${y-HOME=1} ]; git log -p", "assigned or unset earlier"),
+    ("[[ ${y-HOME=1} -eq 1 ]]; git log -p", "assigned or unset earlier"),
+    ("echo ${x:${y-HOME=1}}; git log -p", "assigned or unset earlier"),
+    ("echo ${x[${y:-HOME=1}]}; git log -p", "assigned or unset earlier"),
     ("[[ -v a[HOME=1] ]]; git log -p", "assigned or unset earlier"),
     ("[[ ${a[HOME=1]} -eq 0 ]]; git log -p", "assigned or unset earlier"),
     ("echo $[ ${a[HOME=1]} ]; git log -p", "assigned or unset earlier"),

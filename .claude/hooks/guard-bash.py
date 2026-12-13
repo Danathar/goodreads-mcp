@@ -276,8 +276,8 @@ _DESCRIPTOR_VARIABLE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\}")
 # `${a[HOME=1]}` assign HOME.
 #
 # A positional parameter is one digit (`$1HOME` is `$1` then the text `HOME`),
-# and a `${...}` body that is a default, a pattern or a case change is not
-# arithmetic (`${x:-HOME}`).
+# and inside arithmetic a default body is kept, since bash expands it and then
+# evaluates it (`(( ${y-HOME=1} ))`).
 _EXPANSION_RE = re.compile(
     r"\$(?:\{#?([A-Za-z_][A-Za-z0-9_]*)?([^}]*)\}|[0-9]|[A-Za-z_][A-Za-z0-9_]*)"
 )
@@ -288,14 +288,16 @@ _ARITHMETIC_EXPANSION_START_RE = re.compile(
     r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?(?=\[|:(?![-=+?]))"
 )
 
-# A `${...}` body that is not arithmetic: `:-`, `-`, `#`, `%`, `/`, `^`, `,`, `@`.
-_NON_ARITHMETIC_BODY_RE = re.compile(r":?[-=+?]|[#%/^,@]")
-
-
 def _expansion_arithmetic(match: re.Match) -> str:
-    """The text of an expansion that bash reads as arithmetic."""
-    body = match.group(2) or ""
-    return "" if _NON_ARITHMETIC_BODY_RE.match(body) else body
+    """The text of an expansion that bash reads as arithmetic.
+
+    The body is kept whole, a default included: bash expands `${y-HOME=1}`
+    first and then evaluates the result, so `(( ${y-HOME=1} ))` assigns HOME.
+    Only `_ARITHMETIC_EXPANSION_START_RE` leaves `${x:-HOME}` alone, because
+    outside arithmetic a default word is plain text.
+    """
+    return match.group(2) or ""
+
 
 # Words that run another command and whose own options this guard does not
 # model. `env GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` put the assignment
@@ -1957,8 +1959,20 @@ def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
     # in an offset ends the `[^}]*` body early (`${x:${y-0},HOME=1}`).
     start = _ARITHMETIC_EXPANSION_START_RE.search(command)
     expansions = command[start.end() :] if start else ""
+    # `(( ${y-HOME=1} ))` expands the default and then evaluates it, so the
+    # text after the first `((` is arithmetic. Read to the end of the string,
+    # as above, so a nested `))` cannot end it early.
+    arithmetic_command = command.partition("((")[2]
     return _loaded_name(
-        _arithmetic_names(" ".join(operands) + " " + command.partition("$[")[2] + " " + expansions)
+        _arithmetic_names(
+            " ".join(operands)
+            + " "
+            + command.partition("$[")[2]
+            + " "
+            + expansions
+            + " "
+            + arithmetic_command
+        )
     )
 
 
