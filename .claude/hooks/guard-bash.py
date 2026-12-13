@@ -1891,12 +1891,17 @@ def _changes_the_environment(words: list[str]) -> str | None:
         return next((name for name in names if name not in SAFE_ENV), None)
     if words and words[0] == "unset":
         # `unset $n` removes the name `n` holds, which may be GIT_CONFIG_COUNT
-        # (#543): the guard cannot see it, so any `$` in an operand counts.
+        # (#543): the guard cannot see it, so a `$` in the name part of an
+        # operand counts. `unset -f $fn` removes a function, and a `$` inside
+        # a subscript (`a[$i]`) picks an element of the array `a`.
+        operands = words[1:]
+        if "-f" in [word for word in operands if word.startswith("-")]:
+            operands = [word for word in operands if word.startswith("-")]
         return next(
             (
-                _VARIABLE_NAME if "$" in word else word
-                for word in words[1:]
-                if "$" in word or word.startswith("GIT_CONFIG")
+                _VARIABLE_NAME if "$" in word.partition("[")[0] else word
+                for word in operands
+                if "$" in word.partition("[")[0] or word.startswith("GIT_CONFIG")
             ),
             None,
         )
@@ -2149,9 +2154,13 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
             args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
-        return re.findall(
-            r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args)
-        ) + _built_names(args)
+        # An operand is arithmetic, so `let x=1,$n=2` and `let "x=$n=1"`
+        # assign through `$n` as `(( ))` does.
+        return (
+            re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
+            + _arithmetic_names(" ".join(args))
+            + _built_names(args)
+        )
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
@@ -2654,6 +2663,18 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             # commands of this shell, so what they change reaches the git
             # command after it as though typed in place (#472).
             if head[:1] == ["eval"]:
+                # `eval $n=/tmp` expands `$n` before eval parses the string,
+                # so with n=HOME it runs `HOME=/tmp`, an assignment.
+                if any(
+                    "=" in word and "$" in word.partition("=")[0]
+                    for word in head[1:]
+                ):
+                    raise Denied(
+                        "`eval` of a word whose name is held in a variable "
+                        "assigns a name the guard cannot see: "
+                        + _VARIABLE_NAME
+                        + "; assigned or unset earlier"
+                    )
                 text = " ".join(head[2:] if head[1:2] == ["--"] else head[1:])
                 try:
                     inner = _tokenise(text)
