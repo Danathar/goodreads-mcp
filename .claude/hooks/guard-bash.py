@@ -1909,8 +1909,8 @@ def _changes_the_environment(words: list[str]) -> str | None:
         if functions:
             return None
         for word in operands:
-            name, _, subscript = word.partition("[")
-            if "$" in name:
+            subscript = word.partition("[")[2]
+            if _holds_variable(word):
                 return _VARIABLE_NAME
             if word.startswith("GIT_CONFIG"):
                 return word
@@ -1943,7 +1943,7 @@ def _loaded_name(assigned: list[str]) -> str | None:
         # guard cannot see (#543).
         # Bash expands the whole word first, so `read HO$n` assigns HOME when
         # `n=ME`: any `$` before a subscript can build the name.
-        if "$" in word.partition("[")[0].partition("=")[0]:
+        if _holds_variable(word):
             return _VARIABLE_NAME
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -1957,18 +1957,26 @@ def _loaded_name(assigned: list[str]) -> str | None:
     return None
 
 
+def _holds_variable(word: str) -> bool:
+    """True when a `$` comes before the word's first `[` or `=`: the name it
+    assigns is built from a variable the guard cannot read (#543).
+    """
+    return "$" in word.partition("[")[0].partition("=")[0]
+
+
 def _built_names(operands: list[str]) -> list[str]:
     """`_VARIABLE_NAME` when an operand of `let` or `local` holds a `$` before
     its `=` or subscript: `let $n=1`, `local ${n}ME=/tmp` assign a name built
     from a variable, as `_loaded_name` reads a `read HO$n` operand (#543).
     """
-    return [
-        _VARIABLE_NAME
-        for word in operands
-        if "$" in word.partition("[")[0].partition("=")[0]
-        and not word.startswith("-")
-        and ("=" in word or "[" in word or word.endswith(("++", "--")) or "++" in word or "--" in word)
-    ][:1]
+    for word in operands:
+        if (
+            _holds_variable(word)
+            and not word.startswith("-")
+            and ("=" in word or "[" in word or "++" in word or "--" in word)
+        ):
+            return [_VARIABLE_NAME]
+    return []
 
 
 def _arithmetic_names(text: str) -> list[str]:
@@ -2682,13 +2690,15 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 # `eval $n=/tmp` and `eval x=1 $n` expand `$n` before eval
                 # parses the string, so with n=HOME=/tmp they run an
                 # assignment the guard cannot see, wherever the `$` sits
-                # (`eval "{ $n; }"`, `eval ! $n`). Any `$` counts; like the
+                # (`eval "{ $n; }"`, `eval ! $n`). Brace expansion builds
+                # text the same way: `eval {true\;,HOME=/tmp}` runs `true;
+                # HOME=/tmp`. Any `$`, or a `{` with a `,`, counts; like the
                 # other environment rules it refuses only when a guarded
                 # command follows, so a lone `eval "$(ssh-agent -s)"` is fine.
                 operands = head[2:] if head[1:2] == ["--"] else head[1:]
-                if any("$" in word for word in operands):
+                text = " ".join(operands)
+                if "$" in text or ("{" in text and "," in text):
                     changed = changed or _VARIABLE_NAME
-                text = " ".join(head[2:] if head[1:2] == ["--"] else head[1:])
                 try:
                     inner = _tokenise(text)
                     # The `$[ ]` and `[[ -eq ]]` readers look at the whole

@@ -441,6 +441,8 @@ _DENIED = [
     ('read n <<< HOME=/tmp; eval x=1 $n; git log -1', "assigned or unset earlier"),
     ('read n <<< HOME=/tmp; eval "{ $n; }"; git log -1', "assigned or unset earlier"),
     ('read n <<< HOME=/tmp; eval ! $n; git log -1', "assigned or unset earlier"),
+    ("eval {true\\;,HOME=/tmp}; git log -1", "assigned or unset earlier"),
+    ("eval '{true\\;,HOME=/tmp}'; git log -1", "assigned or unset earlier"),
     ('read n <<< HOME=/tmp; eval "if true; then $n; fi"; git log -1', "assigned or unset earlier"),
     ('read n <<< HOME=/tmp; eval "if $n; then :; fi"; git log -1', "assigned or unset earlier"),
     ('read -r line "$n" <<< x; git log -1', "assigned or unset earlier"),

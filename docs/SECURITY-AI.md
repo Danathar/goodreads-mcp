@@ -233,6 +233,12 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   guarded command, because their value is unknown. So is a name held in a
   variable where one of these assigns it (`read $n`, `printf -v $n`,
   `read HO$n`, `local $n=x`, `(( $n = 1 ))`), since the guard cannot see which name it is.
+  `unset` of a name holding a `$` (`unset $n`) or of a subscript that assigns
+  (`unset 'a[HOME=1]'`) is refused the same way; `unset -f` is not. `eval`
+  with a `$` in its operands, or a `{a,b}` brace group (`eval {true\;,HOME=/tmp}`),
+  counts as an environment change, because the text it runs is built before
+  the guard can read it: `eval "$(ssh-agent -s)"; git push` is refused, while
+  a lone `eval "$(ssh-agent -s)"` is not.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.
