@@ -230,7 +230,11 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   after the first one, so `echo ${x:0}; git log -1 --grep=HOME` is refused. A
   `read` or `printf -v` subscript is read as arithmetic too. `$_`, a
   positional parameter and `$@` or `$*` inside arithmetic are refused before a
-  guarded command, because their value is unknown.
+  guarded command, because their value is unknown. So is a name held in a
+  variable: a `$` in the name these builtins assign (`local $n=x`,
+  `read HO$n`, `printf -v $n`, `wait -p $n`), a `$` expansion before an
+  arithmetic assignment operator or next to `++` or `--` (`(( $n = 1 ))`,
+  `let ${n}ME=1`), and `unset $n`.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.

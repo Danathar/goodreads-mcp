@@ -294,6 +294,28 @@ _SPECIAL_EXPANSION_RE = re.compile(
 )
 _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 
+# A name held in a variable, which the guard cannot see either:
+# `for n in HOME; do local $n=/tmp; git log -1; done` set HOME for git, as
+# `read $n`, `printf -v $n`, `(( $n = 1 ))`, `let $n=1` and `unset $n` do
+# (#543). In arithmetic it is a `$` expansion right before an assignment
+# operator or next to `++`/`--`, a literal tail included (`${n}ME = 1`), so
+# a comparison such as `(( $n == 1 ))` or `(( $n <= 1 ))` stays a read.
+_VARIABLE_NAME = "a name held in a variable (`local $n=x`, `read $n`)"
+_ASSIGNED_EXPANSION_RE = re.compile(
+    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*(?:\[[^\]]*\])?\s*"
+    r"(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
+    r"|(?:\+\+|--)\s*[A-Za-z0-9_]*\$[{A-Za-z_]"
+)
+
+
+def _holds_variable(word: str) -> bool:
+    """Whether the name part of a name operand (before `[` or `=`) holds a `$`.
+
+    `read HO$n`, `local ${n}ME=/tmp` and `wait -p $n` assign a name the guard
+    cannot read, so each counts as a loaded name (#543).
+    """
+    return "$" in word.partition("[")[0].partition("=")[0]
+
 
 def _expansion_arithmetic(match: re.Match) -> str:
     """The text of an expansion that bash reads as arithmetic.
@@ -1879,11 +1901,17 @@ def _changes_the_environment(words: list[str]) -> str | None:
         names = [_ASSIGNMENT_RE.match(word).group(1) for word in words]
         return next((name for name in names if name not in SAFE_ENV), None)
     if words and words[0] == "unset":
+        # `unset $n` may take GIT_CONFIG_COUNT away under another name (#543).
+        if any("$" in word for word in words[1:]):
+            return _VARIABLE_NAME
         return next((word for word in words[1:] if word.startswith("GIT_CONFIG")), None)
     # A builtin, a loop or an arithmetic expression that assigns a name a
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
+    markers = (_UNKNOWN_EXPANSION, _VARIABLE_NAME)
+    if any(word not in markers and _holds_variable(word) for word in assigned):
+        return _VARIABLE_NAME
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
     return _loaded_name(assigned)
 
@@ -1896,7 +1924,7 @@ def _loaded_name(assigned: list[str]) -> str | None:
     """
     for name in assigned:
         word = name
-        if word == _UNKNOWN_EXPANSION:
+        if word in (_UNKNOWN_EXPANSION, _VARIABLE_NAME):
             return word
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -1916,7 +1944,9 @@ def _arithmetic_names(text: str) -> list[str]:
     expanded, not assigned, so it is left out, except `$_`, a positional
     parameter or `$@`/`$*`: bash evaluates the value they hold, which this
     guard cannot see (`: HOME=1; (( $_ ))` assigns HOME), so they yield
-    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name.
+    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name. A
+    `$` expansion in an assigned position (`$n = 1`, `${n}ME++`) yields
+    `_VARIABLE_NAME` the same way, since the name it spells is unknown.
     """
     names = re.findall(
         r"[A-Za-z_][A-Za-z0-9_]*",
@@ -1924,6 +1954,8 @@ def _arithmetic_names(text: str) -> list[str]:
     )
     if _SPECIAL_EXPANSION_RE.search(text):
         names.append(_UNKNOWN_EXPANSION)
+    if _ASSIGNED_EXPANSION_RE.search(text):
+        names.append(_VARIABLE_NAME)
     return names
 
 
@@ -2105,12 +2137,28 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
             args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
-        return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
+        # Every literal name, and a `$n` in an assigned position (#543).
+        text = " ".join(args)
+        names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
+        return names + [_VARIABLE_NAME] * bool(_ASSIGNED_EXPANSION_RE.search(text))
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
         # name in the operands counts, read as assigned as `let` reads them.
-        return _arithmetic_names(" ".join(args))
+        # A name operand that holds a `$` (`local $n`, `local ${n}ME=x`) and
+        # a `local -n` whose target holds one make an unknown name (#543).
+        names = _arithmetic_names(" ".join(args))
+        nameref = any(
+            word.startswith("-") and not word.startswith("--") and "n" in word
+            for word in args
+        )
+        if any(
+            _holds_variable(word) or (nameref and "$" in word)
+            for word in args
+            if not word.startswith("-")
+        ):
+            names.append(_VARIABLE_NAME)
+        return names
     if name == "printf":
         # `-v NAME` or `-vNAME`; printf takes no other option.
         option = "".join(args[:1])
