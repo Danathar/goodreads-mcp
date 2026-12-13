@@ -414,6 +414,18 @@ _DENIED = [
     ),
     ("f() { local ${n}=/tmp; git log -1; }; f", "assigned or unset earlier"),
     ("read $n <<< /tmp; git log -1", "assigned or unset earlier"),
+    ("for n in HOME; do let $n=1; done; git log -1", "assigned or unset earlier"),
+    ('let "$n=1"; git log -1', "assigned or unset earlier"),
+    ("let ${n}ME=1; git log -1", "assigned or unset earlier"),
+    (
+        "for n in HO; do f() { local ${n}ME=/tmp; git log -1; }; done; f",
+        "assigned or unset earlier",
+    ),
+    (
+        "for n in GIT_CONFIG_COUNT; do unset $n; done; git log -1",
+        "assigned or unset earlier",
+    ),
+    ("unset GIT_CO$n; git log -1", "assigned or unset earlier"),
     ('read -r line "$n" <<< x; git log -1', "assigned or unset earlier"),
     ("printf -v $n /tmp; git log -1", "assigned or unset earlier"),
     ("mapfile $n < README.md; git log -1", "assigned or unset earlier"),
@@ -1291,6 +1303,8 @@ _PERMITTED = [
     # A variable read for its value, not assigned through, stays ordinary work (#543)
     "(( i < $n )); git log -1",
     "(( $n == 1 )); git log -1",
+    "let x=$n; git log -1",
+    "let i=1; git log -1",
     "(( x = $n + 1 )); git log -1",
     "f() { local -i x=$n; }; f; git log -1",
     "echo $[1+2]; git log -1",

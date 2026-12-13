@@ -1890,7 +1890,16 @@ def _changes_the_environment(words: list[str]) -> str | None:
         names = [_ASSIGNMENT_RE.match(word).group(1) for word in words]
         return next((name for name in names if name not in SAFE_ENV), None)
     if words and words[0] == "unset":
-        return next((word for word in words[1:] if word.startswith("GIT_CONFIG")), None)
+        # `unset $n` removes the name `n` holds, which may be GIT_CONFIG_COUNT
+        # (#543): the guard cannot see it, so any `$` in an operand counts.
+        return next(
+            (
+                _VARIABLE_NAME if "$" in word else word
+                for word in words[1:]
+                if "$" in word or word.startswith("GIT_CONFIG")
+            ),
+            None,
+        )
     # A builtin, a loop or an arithmetic expression that assigns a name a
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
@@ -1925,6 +1934,20 @@ def _loaded_name(assigned: list[str]) -> str | None:
             if inner:
                 return inner
     return None
+
+
+def _built_names(operands: list[str]) -> list[str]:
+    """`_VARIABLE_NAME` when an operand of `let` or `local` holds a `$` before
+    its `=` or subscript: `let $n=1`, `local ${n}ME=/tmp` assign a name built
+    from a variable, as `_loaded_name` reads a `read HO$n` operand (#543).
+    """
+    return [
+        _VARIABLE_NAME
+        for word in operands
+        if "$" in word.partition("[")[0].partition("=")[0]
+        and not word.startswith("-")
+        and ("=" in word or "[" in word or word.endswith(("++", "--")) or "++" in word or "--" in word)
+    ][:1]
 
 
 def _arithmetic_names(text: str) -> list[str]:
@@ -2126,12 +2149,14 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
             args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
-        return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
+        return re.findall(
+            r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args)
+        ) + _built_names(args)
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
         # name in the operands counts, read as assigned as `let` reads them.
-        return _arithmetic_names(" ".join(args))
+        return _arithmetic_names(" ".join(args)) + _built_names(args)
     if name == "printf":
         # `-v NAME` or `-vNAME`; printf takes no other option.
         option = "".join(args[:1])
