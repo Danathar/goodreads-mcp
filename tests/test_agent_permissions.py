@@ -473,6 +473,8 @@ _DENIED = [
     ("[[ $n=1 -eq 1 ]]; git log -1", "assigned or unset earlier"),
     ("echo ${x:$n=1}; git log -1", "assigned or unset earlier"),
     ("mapfile $n < f; git log -1", "assigned or unset earlier"),
+    ('read -r $n < <(echo hi); git log -1', "assigned or unset earlier"),
+    ('read -r HOME < <(echo "$y"); git log -1', "assigned or unset earlier"),
     ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
     ("readarray $n < f; git log -1", "assigned or unset earlier"),
     ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),
@@ -1304,6 +1306,10 @@ _PERMITTED = [
     "read -r line < README.md; git log -1",
     "while read -r line; do git log -1; done < README.md",
     "IFS= read -r line < README.md; git status",
+    # The commands inside a process substitution are not operands of the
+    # builtin that reads it: `$y` there is a value, not a name assigned.
+    'read -r x < <(echo "$y"); git log -1',
+    'mapfile -t a < <(grep x "$f"); git status',
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",

@@ -1095,7 +1095,12 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
     return [c for c in commands if c]
 
 
-def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
+_PROCESS_OPENERS = ("<(", ">(")
+
+
+def _split_redirections(
+    words: list[str], *, drop_substitutions: bool = False
+) -> tuple[list[str], list[str]]:
     """Separate a simple command's words from the redirections written in it.
 
     Returned rather than refused on the spot, because the reason names the
@@ -1110,6 +1115,11 @@ def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
     A file-descriptor duplication (`2>&1`, `>&-`) names no path and is dropped
     along with its operand; every other form is collected, spelled the way it
     was written so the refusal can quote it.
+
+    With `drop_substitutions`, the words after a `<(` or `>(` are dropped too:
+    the lexer leaves the commands inside a process substitution in the
+    segment, but they run in a subshell and are not operands of the command
+    (`read -r x < <(echo "$y")` reads `x`, not `echo` and `$y`).
     """
 
     out: list[str] = []
@@ -1117,8 +1127,10 @@ def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
     i = 0
     while i < len(words):
         token = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if drop_substitutions and (token in _PROCESS_OPENERS or nxt in _PROCESS_OPENERS):
+            break
         if _is_operator(token):
-            nxt = words[i + 1] if i + 1 < len(words) else ""
             if token in _FD_DUP and (nxt.isdigit() or nxt == "-"):
                 if out and out[-1].isdigit():
                     out.pop()  # the `2` of `2>&1`
@@ -2047,7 +2059,7 @@ def _command_words(words: list[str]) -> list[str]:
     `then` there and nothing to judge.
     """
 
-    words, _ = _split_redirections(words)
+    words, _ = _split_redirections(words, drop_substitutions=True)
     i = 0
     while i < len(words) and words[i] in _LEADING_KEYWORDS:
         i += 1
