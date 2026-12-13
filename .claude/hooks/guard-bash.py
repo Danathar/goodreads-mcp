@@ -270,8 +270,11 @@ _NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
 _DESCRIPTOR_VARIABLE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\}")
 
 # A `$NAME` or `${...}` expansion inside an arithmetic expression, which reads
-# the name without assigning it: `[[ ${#PATH} -gt 0 ]]` changes nothing.
-_EXPANSION_RE = re.compile(r"\$(?:\{[^}]*\}|[A-Za-z0-9_]+)")
+# the name without assigning it: `[[ ${#PATH} -gt 0 ]]` changes nothing. The
+# body of a `${...}` is kept apart from its leading name, because a substring
+# offset or a subscript in it is itself arithmetic: `${x:HOME=1}` and
+# `${a[HOME=1]}` assign HOME.
+_EXPANSION_RE = re.compile(r"\$(?:\{#?([A-Za-z_][A-Za-z0-9_]*)?([^}]*)\}|[A-Za-z0-9_]+)")
 
 # Words that run another command and whose own options this guard does not
 # model. `env GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` put the assignment
@@ -1862,9 +1865,16 @@ def _loaded_name(assigned: list[str]) -> str | None:
     `HOME=x` and `PATH[0]` count as HOME and PATH.
     """
     for name in assigned:
-        name = re.match(r"[A-Za-z0-9_]*", name).group(0)
+        word = name
+        name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
             return name
+        # A subscript is read as arithmetic when the name is assigned, so
+        # `read 'a[HOME=1]'` and `wait -p 'a[HOME=1]'` assign HOME.
+        if "[" in word:
+            inner = _loaded_name(_arithmetic_names(word.partition("[")[2]))
+            if inner:
+                return inner
     return None
 
 
@@ -1873,7 +1883,10 @@ def _arithmetic_names(text: str) -> list[str]:
     assign it (`HOME=7`, `a[HOME=1]`, `x=HOME=1`). A name behind `$` is
     expanded, not assigned, so it is left out.
     """
-    return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", _EXPANSION_RE.sub(" ", text))
+    return re.findall(
+        r"[A-Za-z_][A-Za-z0-9_]*",
+        _EXPANSION_RE.sub(lambda match: f" {match.group(2) or ''} ", text),
+    )
 
 
 def _descriptor_variable(words: list[str]) -> str | None:
@@ -1915,7 +1928,14 @@ def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
     pairs = list(zip(tokens, tokens[1:]))
     operands = [left for left, right in pairs if right in _NUMBER_TESTS]
     operands += [right for left, right in pairs if left in _NUMBER_TESTS]
-    return _loaded_name(_arithmetic_names(" ".join(operands) + " " + command.partition("$[")[2]))
+    # `[[ -v a[HOME=1] ]]` reads its subscript as arithmetic too.
+    if any(token in ("[[", "[", "test") for token in tokens):
+        operands += [right for left, right in pairs if left in ("-v", "-R")]
+    # A substring offset or subscript inside `${ }` is arithmetic wherever it is.
+    expansions = " ".join(m.group(2) or "" for m in _EXPANSION_RE.finditer(command))
+    return _loaded_name(
+        _arithmetic_names(" ".join(operands) + " " + command.partition("$[")[2] + " " + expansions)
+    )
 
 
 def _command_words(words: list[str]) -> list[str]:
