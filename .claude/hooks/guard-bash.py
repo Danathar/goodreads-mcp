@@ -254,6 +254,16 @@ _LOADED_PREFIXES = ("GIT_", "LD_", "PYTHON", "PYTEST_", "LESS")
 # `(( HOME = 1 ))`, where the name is a word before it.
 _ARITHMETIC_ASSIGN_RE = re.compile(r"^(?:[-+*/%&|^]|<<|>>)?=(?!=)")
 
+# The legacy `$[ ... ]` arithmetic expansion, which assigns like `$(( ))`.
+_LEGACY_ARITHMETIC_RE = re.compile(r"\$\[([^\]]*)\]")
+
+# The `[[ ]]` operators that read both their operands as arithmetic.
+_NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+# The `{name}` or `{name[subscript]}` word of a descriptor-variable
+# redirection (`exec {fd}>/dev/null`), which assigns the descriptor's number.
+_DESCRIPTOR_VARIABLE_RE = re.compile(r"^\{([A-Za-z_][A-Za-z0-9_]*)(?:\[([^\]]*)\])?\}$")
+
 # Words that run another command and whose own options this guard does not
 # model. `env GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` put the assignment
 # behind a word the guard read as the verb, so it returned at the first `if`.
@@ -1833,10 +1843,49 @@ def _changes_the_environment(words: list[str]) -> str | None:
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
+    # The legacy `$[ ... ]` arithmetic expansion: `echo $[HOME=7]`.
+    for word in words:
+        for body in _LEGACY_ARITHMETIC_RE.findall(word):
+            assigned += _arithmetic_names(body)
+    # A `[[ ]]` number comparison reads both operands as arithmetic:
+    # `[[ x=HOME=1 -eq 1 ]]` assigns HOME.
+    if words[:1] == ["[["]:
+        for index, word in enumerate(words):
+            if word in _NUMBER_TESTS:
+                for operand in words[index - 1 : index] + words[index + 1 : index + 2]:
+                    assigned += _arithmetic_names(operand)
     for name in assigned:
         name = re.match(r"[A-Za-z0-9_]*", name).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
             return name
+    return None
+
+
+def _arithmetic_names(text: str) -> list[str]:
+    """The names an arithmetic expression may assign, read as assigned
+    whether or not they are, as `let` is. A name a `$` expands
+    (`${#PATH}`, `$HOME`) is only read, and is dropped first."""
+    text = re.sub(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*", " ", text)
+    return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
+
+
+def _descriptor_variable(words: list[str]) -> str | None:
+    """The name a `{name}` descriptor redirection assigns, among the names a
+    guarded command loads from.
+
+    bash opens a descriptor for `exec {HOME}>/dev/null` (or `: {PATH}<<<x`)
+    and puts its number in the variable in braces, so the git command after
+    it reads `<number>/.gitconfig`. A subscript is arithmetic
+    (`{a[HOME=7]}`). Read on the words before their redirections are split
+    off; `exec {fd}>/dev/null` names nothing git loads and is ordinary work.
+    """
+    for word, nxt in zip(words, words[1:]):
+        match = _DESCRIPTOR_VARIABLE_RE.match(word)
+        if not match or not _is_redirection(nxt):
+            continue
+        for name in [match.group(1), *_arithmetic_names(match.group(2) or "")]:
+            if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
+                return name
     return None
 
 
@@ -1951,6 +2000,33 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         # `-v NAME` or `-vNAME`; printf takes no other option.
         option = "".join(args[:1])
         return [option[2:] or "".join(args[1:2])] if option.startswith("-v") else []
+    if name == "wait":
+        # `wait -p NAME` puts the finished job's id in NAME, alone or
+        # clustered after -f and -n (`wait -fnp PATH`). Its operands are job
+        # ids, not names, and its options end at the first of them.
+        names = []
+        remaining = iter(args)
+        for word in remaining:
+            if word == "--" or not word.startswith("-"):
+                break
+            k = word.find("p", 1)
+            if k != -1:
+                names.append(word[k + 1 :] or next(remaining, ""))
+        return names
+    if name == "local":
+        # `local HOME=/tmp` assigns the name for the rest of the function,
+        # git commands in it included. With -i the value is arithmetic, so
+        # `local -i n=GIT_CONFIG_COUNT=0` assigns GIT_CONFIG_COUNT as well.
+        integer = any(w.startswith("-") and "i" in w[1:] for w in args)
+        names = []
+        for word in args:
+            if word.startswith("-"):
+                continue
+            target, _, value = word.partition("=")
+            names.append(target)
+            if integer:
+                names += _arithmetic_names(value)
+        return names
     valued = _ASSIGNING_BUILTINS.get(name)
     if valued is None:
         return []
@@ -2424,7 +2500,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
-            changed = changed or _changes_the_environment(head)
+            changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
             for directory in directories:
                 _check_command(words, directory, made=made)
             for directory in list(directories):
