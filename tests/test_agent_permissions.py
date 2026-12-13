@@ -2416,7 +2416,7 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "a `source` or `.` before a guarded command",
-        'if head[:1] in (["source"], ["."]):',
+        'if h[:1] in (["source"], ["."]):',
         "if False:",
         "source <(echo HOME=/tmp); git log -1",
     ),
