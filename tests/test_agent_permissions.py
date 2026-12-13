@@ -496,6 +496,13 @@ _DENIED = [
     ('unset x <(case y in y) :;; esac) $n; git log -1', "assigned or unset earlier"),
     # Only a `case` in command position opens one; an argument does not.
     ('unset x <(echo case) $n; git log -1', "assigned or unset earlier"),
+    # A case after a leading keyword is at command position too...
+    (': <(if :; then case x in x) cd /tmp && git status;; esac; fi)', "move the shell out of this checkout"),
+    ('unset x <(if :; then case a in a) :;; esac; fi) $n; git log -1', "assigned or unset earlier"),
+    # ...and one inside a function body is seen by the plain reading, which
+    # splits at every paren, even where the joined reading loses track.
+    (': <(f() { case x in x) cd /tmp && git status;; esac; }; f)', "move the shell out of this checkout"),
+    (': <(f() { case x in x) unset GIT_CONFIG_COUNT; git log -1;; esac; }; f)', "assigned or unset earlier"),
     ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
     ("readarray $n < f; git log -1", "assigned or unset earlier"),
     ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),

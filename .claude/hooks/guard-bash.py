@@ -1084,7 +1084,38 @@ def _is_redirection(token: str) -> bool:
     return "<" in token or ">" in token
 
 
+# Which splitting `_simple_commands` uses on this pass of `decide()`. The
+# guard runs every check twice and refuses when either pass refuses (see
+# `decide`), so a gap in one splitting is covered by the other.
+_split_mode = "joined"
+
+
 def _simple_commands(tokens: list[str]) -> list[list[str]]:
+    """Split on separators, the way the current pass of `decide()` reads them."""
+    if _split_mode == "plain":
+        return _simple_commands_plain(tokens)
+    return _simple_commands_joined(tokens)
+
+
+def _simple_commands_plain(tokens: list[str]) -> list[list[str]]:
+    """Split on every separator, `(` and `)` included. Redirection operators
+    stay in their command.
+
+    Every command inside a process substitution or a compound command is a
+    segment of its own, so each is checked on its own; the words written after
+    a substitution's `)` become a segment of their own too, which is why the
+    joined pass below exists.
+    """
+    commands: list[list[str]] = [[]]
+    for token in tokens:
+        if _is_operator(token) and not _is_redirection(token):
+            commands.append([])
+            continue
+        commands[-1].append(token)
+    return [c for c in commands if c]
+
+
+def _simple_commands_joined(tokens: list[str]) -> list[list[str]]:
     """Split on separators. Redirection operators stay in their command.
 
     A process substitution (`<(...)`, `>(...)`) is one word of the command it
@@ -1125,7 +1156,9 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
             stack.append([current, True, 0])
             current = start()
         elif not _is_operator(token):
-            if stack and not current:
+            # Command position: nothing in the segment yet, or only keywords
+            # that lead a command (`then case`, `do case`, `{ case`, `! case`).
+            if stack and all(w in _LEADING_KEYWORDS for w in current):
                 if token == "case":
                     stack[-1][2] += 1
                 elif token == "esac" and stack[-1][2]:
@@ -2615,11 +2648,28 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     """Return the reason the command is denied, or None to leave it alone."""
     # A program's command string is decided by a nested call, which shares the
     # deadline the outermost call set.
-    global _deadline
+    global _deadline, _split_mode
     outermost = _deadline is None
     if outermost:
         _deadline = time.monotonic() + _BUDGET_SECONDS
     try:
+        if not outermost:
+            return _decide_uncommented(command, cwd)
+        # Two readings of where one command ends: every `(` and `)` splits
+        # ("plain"), or a process substitution stays one word of the command
+        # that holds it ("joined", so `unset x <(:) $n` keeps `$n` with
+        # `unset`). Neither alone sees everything: the joined reading folded a
+        # `case` arm inside `<(...)` into the outer command, which the plain one
+        # checks on its own. Refusing when either refuses means the joined
+        # reading can only ever add refusals to the plain one. The two
+        # readings differ only where a `(` is, written or produced by an
+        # escape the decoding expands, so a command with neither is read once:
+        # a second reading costs a whole decision out of the shared budget.
+        _split_mode = "plain"
+        reason = _decide_uncommented(command, cwd)
+        if reason is not None or ("(" not in command and "\\" not in command):
+            return reason
+        _split_mode = "joined"
         return _decide_uncommented(command, cwd)
     except _OverBudget as exc:
         if outermost:
