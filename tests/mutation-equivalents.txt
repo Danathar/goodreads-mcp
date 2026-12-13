@@ -135,3 +135,39 @@ line: 1906
 was: if "[" in word:
 now: if True:
 why: without "[" the text after it is empty, so it holds no name and inner is None, the same as skipping the check
+
+file: .claude/hooks/guard-bash.py
+line: 1153
+was: current = commands[0]
+now: current = commands[-1]
+why: commands holds exactly one list when this runs, so index 0 and index -1 are the same list
+
+file: .claude/hooks/guard-bash.py
+line: 2026
+was: if _split_mode == "joined" and any("$" in word for word in words[1:]):
+now: if _split_mode == "joined" and any("$" in word for word in words[0:]):
+why: this branch is reached only when words[0] is "unset", which holds no `$`, so including it changes nothing
+
+file: .claude/hooks/guard-bash.py
+line: 2036
+was: if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
+now: if any(_holds_variable(word) for word in assigned):
+why: a name marker is refused as a loaded name either way; without the filter a special-parameter marker is reported under the variable-name wording, a change to the message only
+
+file: .claude/hooks/guard-bash.py
+line: 2055
+was: if word == _VARIABLE_NAME and _split_mode == "plain":
+now: if _split_mode == 'plain':
+why: the plain reading would also skip the special-parameter marker, but that marker needs a `$`, so the joined reading runs and refuses the same command with the same reason
+
+file: .claude/hooks/guard-bash.py
+line: 2286
+was: word.startswith("-") and not word.startswith("--") and "n" in word
+now: word.startswith('-') and 'n' in word
+why: bash's `local` takes no long options, so the only word starting `--` is the end-of-options marker, which holds no `n`
+
+file: .claude/hooks/guard-bash.py
+line: 2661
+was: if not outermost:
+now: if False:
+why: a nested decision (a shell string a program runs) would read both ways itself instead of inheriting the outer reading; the outer command's segments are already split before it runs, and no probe (plain-only refusals, `$` rules on main's segments) changes a verdict, so only the time it takes differs

@@ -1182,9 +1182,9 @@ def _simple_commands_joined(tokens: list[str]) -> list[list[str]]:
                 elif token == "esac" and stack[-1][2]:
                     stack[-1][2] -= 1
             current.append(token)
-        elif not stack:
-            current = operator(token, current)
         else:
+            # An operator, read one `(` or `)` at a time. Outside every
+            # substitution each one is a plain separator, as in main.
             pending = ""
             for ch in token:
                 if ch not in "()":

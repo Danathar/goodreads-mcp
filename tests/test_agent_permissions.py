@@ -548,6 +548,9 @@ _DENIED = [
     ("read -r '<' $n < f; git log -1", "assigned or unset earlier"),
     ("declare '>' $n=1; git log -1", "export-family"),
     ("export '<' $n=/tmp; git log -1", "export-family"),
+    # `local HO$n` makes the name HO$n spells local, so git in the function
+    # runs without HOME; only the `$` in the name operand shows it.
+    ("f() { local HO$n; git log -1; }; f", "assigned or unset earlier"),
     # The plain reading keeps main's tokens, quoted parens included, so what
     # main refuses stays refused whatever the joined reading makes of it.
     ("rm -rf tests && cp -P out tests && ')' cd tests && git diff -- .profile .bashrc", "move the shell out of this checkout"),
@@ -1400,6 +1403,11 @@ _PERMITTED = [
     # backslash-newline and an ANSI-C quoted word still read as bash reads them.
     "cat <(:); pytest -q \\\n  tests/test_config.py",
     "cat <(:); $'\\x67it' status",
+    # A value read through `$` in `local` is not a name, with or without an
+    # option that is not `-n`; and `source` refuses only a later guarded command.
+    "f() { local name=$PWD; git log -1; }; f",
+    "f() { local -r x=$PWD; git log -1; }; f",
+    "source ./env.sh; echo ok",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",
@@ -1765,6 +1773,44 @@ def test_a_command_refused_as_typed_keeps_its_own_reason(guard):
     command = "git diff --no-index /dev/null .env \\\n  HEAD"
     reason = guard.decide(command, _ROOT)
     assert reason == guard._decide_extglob(command, _ROOT)
+
+
+@pytest.mark.parametrize(
+    ("command", "segments"),
+    [
+        # A substitution is one word of its command; its contents are commands
+        # of their own, and the words after it stay with the command.
+        ("unset x <(:) $n", [["unset", "x", "<(", ")", "$n"], [":"]]),
+        # A case pattern's `)` or `(` inside a substitution only separates.
+        (": <(case x in x) cd /tmp;; esac) y",
+         [[":", "<(", ")", "y"], ["case", "x", "in", "x"], ["cd", "/tmp"], ["esac"]]),
+        (": <(case x in (x) cd /tmp;; esac) y",
+         [[":", "<(", ")", "y"], ["case", "x", "in"], ["x"], ["cd", "/tmp"], ["esac"]]),
+        # A case after a leading keyword is at command position too.
+        (": <(if :; then case x in x) cd /tmp;; esac; fi) y",
+         [[":", "<(", ")", "y"], ["if", ":"], ["then", "case", "x", "in", "x"], ["cd", "/tmp"], ["esac"], ["fi"]]),
+        # An argument `case`, or an `esac` with no case open, changes nothing.
+        (": <(echo case) y", [[":", "<(", ")", "y"], ["echo", "case"]]),
+        (": <(esac) y", [[":", "<(", ")", "y"], ["esac"]]),
+        # A plain `(` inside a substitution is grouping: its `)` closes it, not
+        # the substitution, and adds no `)` to the command it returns to.
+        (": <( (echo a) ) y", [[":", "<(", ")", "y"], ["echo", "a"]]),
+        # The case count belongs to the innermost substitution.
+        (": <(: <(case x in x) a;; esac) b) c",
+         [[":", "<(", ")", "c"], [":", "<(", ")", "b"], ["case", "x", "in", "x"], ["a"], ["esac"]]),
+        (": <(case x in x) :;; esac <(case y in y) b;; esac) c) d",
+         [[":", "<(", ")", "d"], ["case", "x", "in", "x"], [":"], ["esac", "<(", ")", "c"],
+          ["case", "y", "in", "y"], ["b"], ["esac"]]),
+        # Outside every substitution a case and a stray `)` are separators.
+        ("case x in x) :;; esac", [["case", "x", "in", "x"], [":"], ["esac"]]),
+        (": <(:)) y", [[":", "<(", ")"], [":"], ["y"]]),
+    ],
+)
+def test_the_joined_reading_splits(guard, monkeypatch, command, segments):
+    # The plain reading refuses every case-in-substitution row on its own, so
+    # the joined splitter's bookkeeping is pinned here, by what it returns.
+    monkeypatch.setattr(guard, "_split_mode", "joined")
+    assert guard._simple_commands_joined(guard._tokenise(command)) == segments
 
 
 def test_a_decision_leaves_the_splitting_on_the_joined_reading(guard):
