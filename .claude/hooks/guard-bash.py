@@ -294,6 +294,17 @@ _SPECIAL_EXPANSION_RE = re.compile(
 )
 _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 
+# A `$name` or `${name}` expansion where bash assigns the name it expands to:
+# right before an assignment operator or `++`/`--`, or right after `++`/`--`
+# (`local $n=/tmp`, `(( $n = 1 ))`, `(( ++$n ))`). The guard cannot see the
+# value, so the name it holds is unknown (#543). `$n == 1` and `x=$n` assign
+# nothing to it and are not matched.
+_ASSIGNED_EXPANSION_RE = re.compile(
+    r"(?:\+\+|--)\s*\$\{?[A-Za-z_]"
+    r"|\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))"
+)
+_VARIABLE_NAME = "a name held in a variable (`read $n`, `local $n=x`)"
+
 
 def _expansion_arithmetic(match: re.Match) -> str:
     """The text of an expansion that bash reads as arithmetic.
@@ -1896,8 +1907,12 @@ def _loaded_name(assigned: list[str]) -> str | None:
     """
     for name in assigned:
         word = name
-        if word == _UNKNOWN_EXPANSION:
+        if word in (_UNKNOWN_EXPANSION, _VARIABLE_NAME):
             return word
+        # `read $n` and `printf -v $n` assign the name `n` holds, which the
+        # guard cannot see (#543).
+        if word.startswith("$"):
+            return _VARIABLE_NAME
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
             return name
@@ -1916,7 +1931,9 @@ def _arithmetic_names(text: str) -> list[str]:
     expanded, not assigned, so it is left out, except `$_`, a positional
     parameter or `$@`/`$*`: bash evaluates the value they hold, which this
     guard cannot see (`: HOME=1; (( $_ ))` assigns HOME), so they yield
-    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name.
+    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name. A
+    `$name` that bash assigns through (`$n = 1`, `local $n=x`) yields
+    `_VARIABLE_NAME` for the same reason (#543).
     """
     names = re.findall(
         r"[A-Za-z_][A-Za-z0-9_]*",
@@ -1924,6 +1941,8 @@ def _arithmetic_names(text: str) -> list[str]:
     )
     if _SPECIAL_EXPANSION_RE.search(text):
         names.append(_UNKNOWN_EXPANSION)
+    if _ASSIGNED_EXPANSION_RE.search(text):
+        names.append(_VARIABLE_NAME)
     return names
 
 
