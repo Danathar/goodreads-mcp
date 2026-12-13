@@ -2811,8 +2811,24 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             # its string, but the text is not in the command, so it cannot be
             # read the way `eval`'s is: `source <(echo HOME=/tmp)` and
             # `. /dev/stdin <<< HOME=/tmp` set HOME for a later git (#547).
-            if head[:1] in (["source"], ["."]):
-                sourced = sourced or head[0]
+            # A leading `NAME=value` or `time` (with its `-p`) does not stop
+            # them either: `FOO=1 source x` and `time -p . x` keep the file's
+            # assignments in this shell, so step over those, then over any
+            # `command` or `builtin` behind them.
+            h = head
+            while True:
+                i = 0
+                while i < len(h) and _ASSIGNMENT_RE.match(h[i]):
+                    i += 1
+                if i < len(h) and h[i] == "time":
+                    i += 1
+                    while i < len(h) and h[i] == "-p":
+                        i += 1
+                if i == 0:
+                    break
+                h = _command_words(h[i:])
+            if h[:1] in (["source"], ["."]):
+                sourced = sourced or h[0]
             changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
             for directory in directories:
                 _check_command(words, directory, made=made)

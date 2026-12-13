@@ -394,6 +394,12 @@ _DENIED = [
     ("builtin source x; git log -1", "runs a file's text"),
     ("eval 'source x'; git log -1", "runs a file's text"),
     (". x; source y; git log -1", "`.` earlier in this string"),
+    # A leading assignment or `time` keeps the file's assignments too
+    ("FOO=1 source x; git log -1", "runs a file's text"),
+    ("FOO=1 . x; git log -1", "runs a file's text"),
+    ("time source x; git log -1", "runs a file's text"),
+    ("time -p source x; git log -1", "runs a file's text"),
+    ("time builtin source x; git log -1", "runs a file's text"),
     ("wait -pHOME; git log -1", "assigned or unset earlier"),
     ("wait -n -fp GIT_CONFIG_COUNT; git log -p", "assigned or unset earlier"),
     # A subscript is arithmetic wherever bash evaluates it, so it assigns too
