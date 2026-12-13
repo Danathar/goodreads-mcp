@@ -237,6 +237,12 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `let ${n}ME=1`), `unset $n`, and `${!n:=x}` or `${!n=x}`, which assigns the
   variable `n` names. `wait` reads only `-p NAME` as a name: its plain operands
   are job ids, so `wait HOME; git log -1` is allowed.
+  The guard reads where each command ends in two ways and refuses when either
+  reading refuses: splitting at every `(` and `)`, and keeping a process
+  substitution as one word of its command, so a name written after `<(...)`
+  is still read as an operand (`unset x <(:) $n`). Commands inside a
+  substitution are checked as commands of their own, so `cd` there is refused
+  too, though it runs in a subshell.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.
