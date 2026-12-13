@@ -381,6 +381,19 @@ _DENIED = [
     (": HOME=1; [[ $_ -eq 1 ]]; git log -1", "assigned or unset earlier"),
     (": HOME=1; echo $[ $_ ]; git log -1", "assigned or unset earlier"),
     ("set -- HOME=1; (( $1 )); git log -1", "assigned or unset earlier"),
+    # The braced forms with any operator after the special parameter (#542)
+    ("set -- HOME=1; (( ${1?} )); git log -1", "assigned or unset earlier"),
+    (": HOME=1; (( ${_?} )); git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; (( ${@?} )); git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; [[ ${1?} -eq 1 ]]; git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; echo $[ ${1?} ]; git log -1", "assigned or unset earlier"),
+    # `source` and `.` run text the guard cannot read in this shell (#547)
+    ("source <(echo HOME=/tmp); git log -1", "runs a file's text"),
+    (". /dev/stdin <<< HOME=/tmp; git log -1", "runs a file's text"),
+    (". ./env.sh; git status", "runs a file's text"),
+    ("builtin source x; git log -1", "runs a file's text"),
+    ("eval 'source x'; git log -1", "runs a file's text"),
+    (". x; source y; git log -1", "`.` earlier in this string"),
     ("wait -pHOME; git log -1", "assigned or unset earlier"),
     ("wait -n -fp GIT_CONFIG_COUNT; git log -p", "assigned or unset earlier"),
     # A subscript is arithmetic wherever bash evaluates it, so it assigns too
@@ -1413,6 +1426,11 @@ _PERMITTED = [
     "wait -n $pid; git log -1",
     ": ${!n}; git log -1",
     ": ${!n:-x}; git log -1",
+    # `${_x}` is a name of its own, not `$_` (#542); a `source` after the
+    # guarded command cannot reach it, and `.` as an operand runs nothing (#547)
+    "(( x = ${_x} + ${_1} + ${__} )); git log -1",
+    "git log -1; source x",
+    "cd .; git log -1",
     "f() { local p=${PATH}x; }; f; git log -1",
     "echo $[1+2]; git log -1",
     ": {fd}>/dev/null; git log -1",
@@ -2343,6 +2361,12 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'if head[:1] == ["eval"]:',
         "if False:",
         "eval 'unset GIT_CONFIG_COUNT'; git log -p",
+    ),
+    (
+        "a `source` or `.` before a guarded command",
+        'if head[:1] in (["source"], ["."]):',
+        "if False:",
+        "source <(echo HOME=/tmp); git log -1",
     ),
 )
 

@@ -230,13 +230,18 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   after the first one, so `echo ${x:0}; git log -1 --grep=HOME` is refused. A
   `read` or `printf -v` subscript is read as arithmetic too. `$_`, a
   positional parameter and `$@` or `$*` inside arithmetic are refused before a
-  guarded command, because their value is unknown. So is a name held in a
+  guarded command, because their value is unknown, braced with any operator
+  after them as well (`${1?}`, `${_?}`, `${@?}`). So is a name held in a
   variable: a `$` in the name these builtins assign (`local $n=x`,
   `read HO$n`, `printf -v $n`, `wait -p $n`), a `$` expansion before an
   arithmetic assignment operator or next to `++` or `--` (`(( $n = 1 ))`,
   `let ${n}ME=1`), `unset $n`, and `${!n:=x}` or `${!n=x}`, which assigns the
   variable `n` names. `wait` reads only `-p NAME` as a name: its plain operands
   are job ids, so `wait HOME; git log -1` is allowed.
+  A `source` or `.` earlier in the string gets a later command that names
+  `git` or `pytest` refused, since it runs text the guard cannot read in the
+  same shell (`source <(echo HOME=/tmp); git log -1`). An `eval` string is
+  read instead, by the same rules.
   The guard reads where each command ends in two ways and refuses when either
   reading refuses: splitting at every `(` and `)`, and keeping a process
   substitution as one word of its command, so a name written after `<(...)`

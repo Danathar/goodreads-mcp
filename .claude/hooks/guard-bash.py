@@ -289,8 +289,11 @@ _ARITHMETIC_EXPANSION_START_RE = re.compile(
 )
 
 # `$_`, `$1`, `${1}`, `${_}`, `$@` and `$*`: values the guard cannot see.
+# In the braced form any character that cannot continue a name ends the
+# special parameter, so every operator after it counts: `${1?}`, `${_?}` and
+# `${@?}` expand the value too (#542). `${_x}` is the name `_x`, not `$_`.
 _SPECIAL_EXPANSION_RE = re.compile(
-    r"\$(?:[0-9@*]|_(?![A-Za-z0-9_])|\{[#!]?(?:[0-9]+|_|[@*])[\]}:\[#%/^,@-])"
+    r"\$(?:[0-9@*]|_(?![A-Za-z0-9_])|\{[#!]?(?:[0-9]+|_|[@*])(?![A-Za-z0-9_]))"
 )
 _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 
@@ -2723,6 +2726,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # `export GIT_EXTERNAL_DIFF=prog; git diff HEAD` is not.
         exported = False
         allexport = False
+        # Set to `source` or `.` once one has run earlier in this string.
+        sourced = None
         changed = _arithmetic_anywhere(command, tokens)
         # A `cd` into the checkout adds the directory it moves to, and every
         # later command is checked from each directory the shell may be in;
@@ -2781,6 +2786,17 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     f"list is {', '.join(sorted(SAFE_ENV))}. Run the command "
                     "without it"
                 )
+            if sourced is not None and _GUARDED_WORD_RE.search(" ".join(words)):
+                raise Denied(
+                    f"`{sourced}` earlier in this string runs a file's text as "
+                    "commands of this shell, and the guard cannot read that "
+                    "text, so what it changes reaches the guarded command "
+                    "after it: `source <(echo HOME=/tmp); git log -1` ran git "
+                    "with HOME=/tmp, which makes git read /tmp/.gitconfig, and "
+                    "`unset GIT_CONFIG_COUNT` there switches off "
+                    "safe.bareRepository. Run the guarded command in a call "
+                    "of its own"
+                )
             # Armed after this command has been judged, so the rule stays
             # ordered: an export reaches what bash runs after it, never what
             # ran before it.
@@ -2791,6 +2807,12 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
+            # `source` and `.` run a file's text in this shell, as `eval` runs
+            # its string, but the text is not in the command, so it cannot be
+            # read the way `eval`'s is: `source <(echo HOME=/tmp)` and
+            # `. /dev/stdin <<< HOME=/tmp` set HOME for a later git (#547).
+            if head[:1] in (["source"], ["."]):
+                sourced = sourced or head[0]
             changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
             for directory in directories:
                 _check_command(words, directory, made=made)
