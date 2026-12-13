@@ -1085,13 +1085,60 @@ def _is_redirection(token: str) -> bool:
 
 
 def _simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split on separators. Redirection operators stay in their command."""
+    """Split on separators. Redirection operators stay in their command.
+
+    A process substitution (`<(...)`, `>(...)`) is one word of the command it
+    stands in: the commands inside it become segments of their own, checked as
+    before, but the command that holds the substitution keeps its `<(` and the
+    `)` that closes it and carries on with the words written after it.
+    Splitting at that `)` made `unset x <(:) $n` two segments, and the name
+    after the substitution was read by nothing.
+    """
     commands: list[list[str]] = [[]]
+    current = commands[0]
+    # One entry per `(` still open inside a process substitution: the command
+    # to return to when its `)` arrives, and whether it was a `<(` / `>(`.
+    stack: list[tuple[list[str], bool]] = []
+
+    def start() -> list[str]:
+        commands.append([])
+        return commands[-1]
+
+    def operator(text: str, here: list[str]) -> list[str]:
+        if not text:
+            return here
+        if _is_redirection(text):
+            here.append(text)
+            return here
+        return start()
+
     for token in tokens:
-        if _is_operator(token) and not _is_redirection(token):
-            commands.append([])
-            continue
-        commands[-1].append(token)
+        if token in _PROCESS_OPENERS:
+            current.append(token)
+            stack.append((current, True))
+            current = start()
+        elif not _is_operator(token):
+            current.append(token)
+        elif not stack:
+            current = operator(token, current)
+        else:
+            pending = ""
+            for ch in token:
+                if ch not in "()":
+                    pending += ch
+                    continue
+                current = operator(pending, current)
+                pending = ""
+                if ch == "(":
+                    stack.append((current, False))
+                    current = start()
+                elif not stack:
+                    current = start()
+                else:
+                    current, is_process = stack.pop()
+                    if is_process:
+                        current.append(")")
+            current = operator(pending, current)
     return [c for c in commands if c]
 
 
