@@ -343,6 +343,7 @@ _DENIED = [
     ("unset GIT_CONFIG_COUNT; git log -p", "assigned or unset earlier"),
     ("unset -v GIT_CONFIG_COUNT; git -C evil log -p", "assigned or unset earlier"),
     ("unset GIT_CONFIG_COUNT\ngit log -p", "assigned or unset earlier"),
+    ("unset GIT_CONFIG_COUNT; eval 'echo x'; git log -p", "assigned or unset earlier"),
     ("HOME=planted; git log -p", "assigned or unset earlier"),
     ("PATH=.:/usr/bin; git status", "assigned or unset earlier"),
     ("TZ=UTC HOME=planted; git diff HEAD", "assigned or unset earlier"),
