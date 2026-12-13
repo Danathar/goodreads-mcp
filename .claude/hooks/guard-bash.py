@@ -302,9 +302,9 @@ _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
 # a comparison such as `(( $n == 1 ))` or `(( $n <= 1 ))` stays a read.
 _VARIABLE_NAME = "a name held in a variable (`local $n=x`, `read $n`)"
 _ASSIGNED_EXPANSION_RE = re.compile(
-    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*\"?(?:\[[^\]]*\]\"?)?\s*"
+    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*(?:\[[^\]]*\])?\s*"
     r"(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
-    r"|(?:\+\+|--)\s*\"?[A-Za-z0-9_]*\$[{A-Za-z_]"
+    r"|(?:\+\+|--)\s*[A-Za-z0-9_]*\$[{A-Za-z_]"
 )
 
 # `${!n:=x}` and `${!n=x}` assign the variable whose name `n` holds, as
@@ -1960,7 +1960,8 @@ def _arithmetic_names(text: str) -> list[str]:
     )
     if _SPECIAL_EXPANSION_RE.search(text):
         names.append(_UNKNOWN_EXPANSION)
-    if _ASSIGNED_EXPANSION_RE.search(text):
+    # Bash drops quotes in arithmetic: `(( "$n"ME = 1 ))` assigns like `$nME`.
+    if _ASSIGNED_EXPANSION_RE.search(text.replace('"', "")):
         names.append(_VARIABLE_NAME)
     return names
 
@@ -2146,7 +2147,9 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         # Every literal name, and a `$n` in an assigned position (#543).
         text = " ".join(args)
         names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
-        return names + [_VARIABLE_NAME] * bool(_ASSIGNED_EXPANSION_RE.search(text))
+        return names + [_VARIABLE_NAME] * bool(
+            _ASSIGNED_EXPANSION_RE.search(text.replace('"', ""))
+        )
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
