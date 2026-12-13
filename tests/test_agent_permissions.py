@@ -395,6 +395,9 @@ _DENIED = [
     ("[[ x=HOME=1 -eq 1 ]]; git log -p", "assigned or unset earlier"),
     ("[[ 0 -eq 1 || HOME=3 -eq 3 ]]; git log -p", "assigned or unset earlier"),
     ("[[ 1 -eq 1 && x=HOME=2 -ne 0 ]]; git log -p", "assigned or unset earlier"),
+    ("eval '[[ HOME=1 -eq 1 ]]'; git log -p", "assigned or unset earlier"),
+    ("eval '[[ 0 -eq 1 || HOME=3 -eq 3 ]]'; git log -p", "assigned or unset earlier"),
+    ("eval 'echo $[ HOME=7 ]'; git log -p", "assigned or unset earlier"),
     ("if [[ 1 -lt PATH=2 ]]; then git log -1; fi", "assigned or unset earlier"),
     # Nothing above joins commands, so a quoted `$[` or `[[`, or a `[[` case
     # pattern, still leaves every command after it checked on its own

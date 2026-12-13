@@ -2530,7 +2530,11 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             if head[:1] == ["eval"]:
                 text = " ".join(head[2:] if head[1:2] == ["--"] else head[1:])
                 try:
-                    pending.extend(_simple_commands(_tokenise(text))[::-1])
+                    inner = _tokenise(text)
+                    # The `$[ ]` and `[[ -eq ]]` readers look at the whole
+                    # string, so the eval text gets the same read.
+                    changed = changed or _arithmetic_anywhere(text, inner)
+                    pending.extend(_simple_commands(inner)[::-1])
                 except ValueError:
                     if _GUARDED_WORD_RE.search(text):
                         raise Denied(
