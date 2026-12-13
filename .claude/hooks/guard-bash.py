@@ -1014,14 +1014,47 @@ def _is_redirection(token: str) -> bool:
     return "<" in token or ">" in token
 
 
+# The words that may stand in front of a `[[` and leave it a command's name.
+_BEFORE_TEST = frozenset({"!", "if", "elif", "while", "until", "then", "else", "do", "{", "time"})
+
+
+def _span_end(tokens: list[str], start: int, command: list[str]) -> int | None:
+    """The index of the token that closes the expression opened at `start`,
+    when the separators inside it are not command separators; else None.
+
+    `$[ 1 && HOME=7 ]` (the legacy arithmetic expansion) and a `[[ ... ]]`
+    test in command position read `&&`, `||` and parentheses as operators of
+    their own expression. Split at them, `HOME=7` stood as a command of its
+    own and the name checks (`_changes_the_environment`) never saw it beside
+    its `-eq` or inside its `$[ ]`. A span with no closing token is not one:
+    bash fails to parse it, and it is split as before.
+    """
+    token = tokens[start]
+    if "$[" in token and "]" not in token.rsplit("$[", 1)[1]:
+        closes = lambda t: "]" in t and not _is_operator(t)  # noqa: E731
+    elif token == "[[" and all(word in _BEFORE_TEST for word in command):
+        closes = lambda t: t == "]]"  # noqa: E731
+    else:
+        return None
+    return next((i for i in range(start + 1, len(tokens)) if closes(tokens[i])), None)
+
+
 def _simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split on separators. Redirection operators stay in their command."""
+    """Split on separators. Redirection operators stay in their command, and
+    so does what a `$[ ... ]` or a command-position `[[ ... ]]` spans."""
     commands: list[list[str]] = [[]]
-    for token in tokens:
-        if _is_operator(token) and not _is_redirection(token):
+    end = -1  # the token that closes the span being read
+    for index, token in enumerate(tokens):
+        if index > end:
+            closing = _span_end(tokens, index, commands[-1])
+            if closing is not None:
+                end = closing
+        if index <= end:
+            commands[-1].append(token)
+        elif _is_operator(token) and not _is_redirection(token):
             commands.append([])
-            continue
-        commands[-1].append(token)
+        else:
+            commands[-1].append(token)
     return [c for c in commands if c]
 
 
@@ -1843,15 +1876,35 @@ def _changes_the_environment(words: list[str]) -> str | None:
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
-    # The legacy `$[ ... ]` arithmetic expansion: `echo $[HOME=7]`.
-    for word in words:
-        for body in _LEGACY_ARITHMETIC_RE.findall(word):
-            assigned += _arithmetic_names(body)
-    # A `[[ ]]` number comparison reads both operands as arithmetic:
-    # `[[ x=HOME=1 -eq 1 ]]` assigns HOME.
-    if words[:1] == ["[["]:
+    for name in assigned:
+        name = re.match(r"[A-Za-z0-9_]*", name).group(0)
+        if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
+            return name
+    return None
+
+
+def _arithmetic_expression(words: list[str]) -> str | None:
+    """The name a `$[ ... ]` expansion or a `[[ ]]` number test assigns, among
+    the names a guarded command loads from.
+
+    `echo $[ HOME=7 ]` and `[[ x=HOME=1 -eq 1 ]]` read their text as
+    arithmetic, and arithmetic assigns. Read on the words as `_simple_commands`
+    keeps them, before their redirections are split off: that split reads the
+    `&&` and `||` of `$[ 1 && HOME=7 ]` and `[[ 0 -eq 1 || HOME=3 -eq 3 ]]` as
+    redirection operators and drops the word after each.
+    """
+    assigned = [
+        name
+        for body in _LEGACY_ARITHMETIC_RE.findall(" ".join(words))
+        for name in _arithmetic_names(body)
+    ]
+    start = 0
+    while start < len(words) and words[start] in _BEFORE_TEST:
+        start += 1
+    if words[start : start + 1] == ["[["]:
+        # A number test reads both its operands as arithmetic.
         for index, word in enumerate(words):
-            if word in _NUMBER_TESTS:
+            if index > start and word in _NUMBER_TESTS:
                 for operand in words[index - 1 : index] + words[index + 1 : index + 2]:
                     assigned += _arithmetic_names(operand)
     for name in assigned:
@@ -2500,7 +2553,9 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
-            changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
+            changed = changed or _changes_the_environment(head) or (
+                _descriptor_variable(words) or _arithmetic_expression(words)
+            )
             for directory in directories:
                 _check_command(words, directory, made=made)
             for directory in list(directories):

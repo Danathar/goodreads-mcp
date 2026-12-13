@@ -669,5 +669,52 @@ class CorpusVerdictTests(unittest.TestCase):
         self.assertLessEqual(OVER_REFUSED, {row["id"] for row in self.rows})
 
 
+class ArithmeticSpanTests(unittest.TestCase):
+    """Rows this gate runs that are not in the shared corpus yet.
+
+    The corpus is pinned to its canonical copy and is not edited here, so a
+    command a fix closes before the canonical copy has a row for it is pinned
+    here instead. Move each to the corpus once it has one.
+    """
+
+    REFUSED = (
+        # The legacy `$[ ... ]` arithmetic expansion, spaced and across `&&`.
+        "echo $[ HOME=7 ]; git log -p",
+        "echo $[ 1 && HOME=7 ]; git log -p",
+        "echo $[ 0 || HOME=7 ]; git log -p",
+        # A `[[ ]]` number test after `&&` or `||` inside the brackets.
+        "[[ 0 -eq 1 || HOME=3 -eq 3 ]]; git log -p",
+        "[[ 1 -eq 1 && x=HOME=2 -ne 0 ]]; git log -p",
+        "[[ ( 1 -eq 1 ) && HOME=2 -ne 0 ]]; git log -p",
+        "if [[ 1 -eq 1 && HOME=2 -ne 0 ]]; then git log -p; fi",
+    )
+    ALLOWED = (
+        "echo $[ 1 + 2 ]; git log -p",
+        "echo $[ $HOME + 1 ]; git log -p",
+        "[[ 0 -eq 1 || a -eq 3 ]]; git log -p",
+        "[[ -f x && -d y ]] && git log -p",
+        "git log -p; [[ HOME=1 -eq 1 ]]",
+        "echo [[ a && b ]]; git log -p",
+    )
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.hook = hook_command(json.loads(SETTINGS.read_text(encoding="utf-8")))
+
+    def test_each_spelling_that_assigns_a_loaded_name_is_refused(self) -> None:
+        for command in self.REFUSED:
+            with self.subTest(command=command):
+                verdict, result = decide(command, self.hook)
+                self.assertIn(result.returncode, (0, 2), result.stderr)
+                self.assertEqual(verdict, REFUSE)
+
+    def test_the_same_spellings_without_a_loaded_name_are_allowed(self) -> None:
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                verdict, result = decide(command, self.hook)
+                self.assertIn(result.returncode, (0, 2), result.stderr)
+                self.assertEqual(verdict, ALLOW)
+
+
 if __name__ == "__main__":
     unittest.main()
