@@ -521,6 +521,20 @@ _DENIED = [
     # A quoted `)` inside a real substitution does not close it, so the name
     # after the substitution is still an operand of the command holding it.
     ("unset x <(echo ')') $n; git log -1", "assigned or unset earlier"),
+    # Any quoted or escaped operator is a plain word before `$n`, not only a
+    # paren: bash passes it to the builtin and still acts on the next word.
+    ("f() { local '<' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '>' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '|' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local ';' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '&' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '<<' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local \\< $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("unset '<' $n; git log -1", "assigned or unset earlier"),
+    ("unset ';' $n; git log -1", "assigned or unset earlier"),
+    ("read -r '<' $n < f; git log -1", "assigned or unset earlier"),
+    ("declare '>' $n=1; git log -1", "export-family"),
+    ("export '<' $n=/tmp; git log -1", "export-family"),
     # The plain reading keeps main's tokens, quoted parens included, so what
     # main refuses stays refused whatever the joined reading makes of it.
     ("rm -rf tests && cp -P out tests && ')' cd tests && git diff -- .profile .bashrc", "move the shell out of this checkout"),
