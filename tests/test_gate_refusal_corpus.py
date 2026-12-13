@@ -54,7 +54,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "2d58479cda288644c1c1cf2052356316c986bafbd3ce6fb909c00c0fd1bb1be5"
+CANONICAL_SHA256 = "688e2326630edc7d7bbf240f78279133ab74a5f93a494f43278b453bf2ff6b75"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The
@@ -81,12 +81,25 @@ GUARD_REFUSED_WRAPPERS = frozenset(
 #       `x=("$(git log -1)")`: the guard refuses any command substitution next
 #       to a guarded word, because it cannot see what the shell would run
 #       (Danathar/goodreads-mcp#487).
+#   config-reach-allow-declare-integer  `declare -i n=1; git log -p`: `declare`
+#       is refused before a guarded command whatever it declares, because the
+#       flag that exports has several spellings and a half-read option list
+#       disagrees with bash (see `_EXPORT_BUILTINS`).
+#   dir-change-cdpath-allow-dot-slash, dir-change-cdpath-allow-root
+#       `CDPATH=/tmp; cd ./tests && git log -1` and the same with
+#       `cd "$CLAUDE_PROJECT_DIR"`: a standalone assignment to a name off the
+#       safe list is refused before a guarded command (#465), and CDPATH is
+#       not on it; the second also changes into a directory the guard cannot
+#       read as one literal path (#472).
 OVER_REFUSED = frozenset(
     {
         "comment-allow-apostrophe",
         "allow-quoted-substitution-argument",
         "allow-quoted-substitution-assignment",
         "allow-quoted-substitution-array",
+        "config-reach-allow-declare-integer",
+        "dir-change-cdpath-allow-dot-slash",
+        "dir-change-cdpath-allow-root",
     }
 )
 
@@ -599,7 +612,7 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 row = {**SAMPLE_ROW, "verdict": ALLOW, "command": command}
                 self.assertFalse(starts_with_refused_wrapper(row))
 
-    def test_the_corpus_rows_skipped_here_are_the_three_wrapped_allow_rows(self) -> None:
+    def test_the_corpus_rows_skipped_here_are_the_four_wrapped_allow_rows(self) -> None:
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
         skipped = {row["id"] for row in corpus["rows"] if starts_with_refused_wrapper(row)}
         self.assertEqual(
@@ -608,6 +621,9 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 "config-removal-allow-other-env-u",
                 "config-removal-allow-env-split-other-u",
                 "config-removal-allow-exec-a-name",
+                # `exec {fd}>/dev/null; git log -1`: the `{fd}` form itself is
+                # pinned as allowed behind `:` in tests/test_agent_permissions.py.
+                "config-reach-allow-descriptor-variable",
             },
         )
 

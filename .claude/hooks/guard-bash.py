@@ -232,7 +232,13 @@ _ASSIGNING_BUILTINS = {
     "read": "adinNptu",
     "mapfile": "dnOsuCc",
     "readarray": "dnOsuCc",
+    "wait": "p",
 }
+
+# The option whose value is a name the builtin assigns, where it is not `-a`:
+# `wait -p NAME` stores the id of the job that ended in NAME, so
+# `wait -p PATH; git log -1` empties the search path git runs programs from.
+_NAMING_OPTION = {"wait": "p"}
 
 # Loop headers and builtins that assign the operand at this position:
 # `for NAME in ...`, `select NAME in ...`, `getopts optstring NAME`.
@@ -253,6 +259,19 @@ _LOADED_PREFIXES = ("GIT_", "LD_", "PYTHON", "PYTEST_", "LESS")
 # An arithmetic assignment operator standing as a word of its own, as in
 # `(( HOME = 1 ))`, where the name is a word before it.
 _ARITHMETIC_ASSIGN_RE = re.compile(r"^(?:[-+*/%&|^]|<<|>>)?=(?!=)")
+
+# The `[[ ]]` comparisons that read both sides as arithmetic expressions, so
+# `[[ x=HOME=1 -eq 1 ]]` assigns HOME as `(( x=HOME=1 ))` does.
+_NUMBER_TESTS = frozenset({"-eq", "-ne", "-lt", "-le", "-gt", "-ge"})
+
+# A `{NAME}` or `{NAME[subscript]}` word right before a redirection: bash opens
+# a new file descriptor and stores its number in NAME, so
+# `exec {HOME}>/dev/null` sets HOME, and a subscript is read as arithmetic.
+_DESCRIPTOR_VARIABLE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\}")
+
+# A `$NAME` or `${...}` expansion inside an arithmetic expression, which reads
+# the name without assigning it: `[[ ${#PATH} -gt 0 ]]` changes nothing.
+_EXPANSION_RE = re.compile(r"\$(?:\{[^}]*\}|[A-Za-z0-9_]+)")
 
 # Words that run another command and whose own options this guard does not
 # model. `env GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` put the assignment
@@ -1833,11 +1852,70 @@ def _changes_the_environment(words: list[str]) -> str | None:
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
+    return _loaded_name(assigned)
+
+
+def _loaded_name(assigned: list[str]) -> str | None:
+    """The first of these names a guarded command loads from, if any.
+
+    A word is read up to its first character that cannot be in a name, so
+    `HOME=x` and `PATH[0]` count as HOME and PATH.
+    """
     for name in assigned:
         name = re.match(r"[A-Za-z0-9_]*", name).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
             return name
     return None
+
+
+def _arithmetic_names(text: str) -> list[str]:
+    """Every name in text read as an arithmetic expression, where bash may
+    assign it (`HOME=7`, `a[HOME=1]`, `x=HOME=1`). A name behind `$` is
+    expanded, not assigned, so it is left out.
+    """
+    return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", _EXPANSION_RE.sub(" ", text))
+
+
+def _descriptor_variable(words: list[str]) -> str | None:
+    """The name a `{NAME}>file` redirection in these words assigns.
+
+    `words` are a simple command's with its redirections still in them,
+    because the word only names a variable when one follows it:
+    `echo {HOME}` prints the word. `{fd}` stays ordinary work.
+    """
+    return _loaded_name(
+        _arithmetic_names(
+            " ".join(
+                word
+                for word, nxt in zip(words, words[1:])
+                if _is_redirection(nxt) and _DESCRIPTOR_VARIABLE_RE.fullmatch(word)
+            )
+        )
+    )
+
+
+def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
+    """A loaded name an arithmetic expression anywhere in the string assigns.
+
+    Two places bash reads arithmetic are found in the whole string rather
+    than in one simple command, because neither stays inside one:
+
+    * a legacy `$[ ... ]` expansion is one word to bash however many `;`,
+      `&&` or spaces it holds (`echo $[ 1 && 1,HOME=2 ]`), so every name after
+      the first `$[` is read;
+    * the two operands of a `[[ ]]` number comparison (`-eq`, `-lt`, ...) are
+      the words either side of it, and an `&&` or `||` inside one `[[ ]]`
+      splits it into two commands here (`[[ 0 -eq 1 || HOME=3 -eq 3 ]]`), so
+      each comparison is read from the tokens wherever it is.
+
+    Neither changes how the string is split into commands, so no command is
+    hidden from the other checks. The name counts for every guarded command
+    in the string, even one before it: the over-refusing direction.
+    """
+    pairs = list(zip(tokens, tokens[1:]))
+    operands = [left for left, right in pairs if right in _NUMBER_TESTS]
+    operands += [right for left, right in pairs if left in _NUMBER_TESTS]
+    return _loaded_name(_arithmetic_names(" ".join(operands) + " " + command.partition("$[")[2]))
 
 
 def _command_words(words: list[str]) -> list[str]:
@@ -1929,7 +2007,8 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
 
     `read` and `mapfile` assign their operands, `printf -v NAME` and
     `getopts optstring NAME` the word named, `for NAME in` and `select NAME
-    in` the loop variable, and `let` every name in its expressions, read as
+    in` the loop variable, `wait -p NAME` the name after `-p`, and `let` and
+    `local` every name in their operands, read as
     assigned whether or not it is: over-refusing is the safe direction. An
     assignment in front of the builtin (`IFS= read -r HOME`) is stepped over.
     """
@@ -1947,6 +2026,11 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
         return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
+    if name == "local":
+        # `local NAME=value` assigns NAME in a function and every command it
+        # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
+        # name in the operands counts, read as assigned as `let` reads them.
+        return _arithmetic_names(" ".join(args))
     if name == "printf":
         # `-v NAME` or `-vNAME`; printf takes no other option.
         option = "".join(args[:1])
@@ -1965,7 +2049,7 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
         for k, letter in enumerate(word[1:], start=2):
             if letter in valued:
                 value = word[k:] or next(remaining, "")
-                if letter == "a":
+                if letter == _NAMING_OPTION.get(name, "a"):
                     names.append(value)
                 break
     return names
@@ -2358,7 +2442,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # `export GIT_EXTERNAL_DIFF=prog; git diff HEAD` is not.
         exported = False
         allexport = False
-        changed = None
+        changed = _arithmetic_anywhere(command, tokens)
         # A `cd` into the checkout adds the directory it moves to, and every
         # later command is checked from each directory the shell may be in;
         # one that may leave the checkout is `left` (#472).
@@ -2409,7 +2493,9 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     "or `unset GIT_CONFIG_COUNT` switches off the "
                     "safe.bareRepository setting in .claude/settings.json, and "
                     "`HOME=dir` makes git read dir/.gitconfig; `read`, "
-                    "`printf -v`, `let` and a `for` loop assign a name too. "
+                    "`printf -v`, `let` and a `for` loop assign a name too, "
+                    "as do `wait -p`, `local`, `$[ ]`, a `[[ ]]` number test "
+                    "and a `{NAME}>file` redirection. "
                     "The guard's safe "
                     f"list is {', '.join(sorted(SAFE_ENV))}. Run the command "
                     "without it"
@@ -2424,7 +2510,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
-            changed = changed or _changes_the_environment(head)
+            changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
             for directory in directories:
                 _check_command(words, directory, made=made)
             for directory in list(directories):
