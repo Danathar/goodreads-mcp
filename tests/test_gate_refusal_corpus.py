@@ -720,6 +720,11 @@ class ArithmeticSpanTests(unittest.TestCase):
         "case a in\n[[) ;;\na) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
         "case a in\n[[) ;;\na) HOME=/tmp/x; git log -p ;; esac ; echo ]]",
         "case a in a|[[) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
+        # The `case` need not be the first word: a wrapper or an option in
+        # front of it still leaves it a case.
+        "time -p case a in\n[[) ;;\na) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
+        "time -p case a in\n[[) ;;\na) HOME=/tmp/x; git log -p ;; esac ; echo ]]",
+        "FOO=1 case a in\n[[) ;;\na) git diff --no-index /etc/hostname /dev/null ;; esac ; echo ]]",
     )
     ALLOWED = (
         "echo $[ 1 + 2 ]; git log -p",

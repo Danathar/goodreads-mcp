@@ -1133,14 +1133,17 @@ def _simple_commands(
             [i for i, word in enumerate(typed) if word == "]]"],
         )
     end = -1  # the token that closes the span being read
-    in_case = False  # a `case` has been seen in command position
+    in_case = False  # an unquoted `case` has been seen outside a span
     for index, token in enumerate(tokens):
         if typed is not None and index > end:
-            if token == "case" and all(word in _BEFORE_TEST for word in commands[-1]):
+            if token == "case" and typed[index] == "case":
                 in_case = True
             # `[[` is a case pattern there, not a test: `case a in [[) ;; a)
             # git ... ;; esac ; echo ]]` read as one span hid the git command.
-            # Once a `case` is open (never closed again: `esac` is a valid
+            # Any unquoted `case` word opens it, wherever it stands: `time -p
+            # case ...` and `FOO=1 case ...` are cases too, and a word that is
+            # not one only means more commands are checked. Once a `case` is
+            # open (never closed again: `esac` is a valid
             # pattern and a quoted one is a word, so none is trusted to end
             # it) no `[[` span is read, and every separator splits, which only
             # ever means more commands are checked.
