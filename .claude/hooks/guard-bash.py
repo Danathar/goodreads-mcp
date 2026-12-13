@@ -274,7 +274,28 @@ _DESCRIPTOR_VARIABLE_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*(\[.*\])?\}")
 # body of a `${...}` is kept apart from its leading name, because a substring
 # offset or a subscript in it is itself arithmetic: `${x:HOME=1}` and
 # `${a[HOME=1]}` assign HOME.
-_EXPANSION_RE = re.compile(r"\$(?:\{#?([A-Za-z_][A-Za-z0-9_]*)?([^}]*)\}|[A-Za-z0-9_]+)")
+#
+# A positional parameter is one digit (`$1HOME` is `$1` then the text `HOME`),
+# and a `${...}` body that is a default, a pattern or a case change is not
+# arithmetic (`${x:-HOME}`).
+_EXPANSION_RE = re.compile(
+    r"\$(?:\{#?([A-Za-z_][A-Za-z0-9_]*)?([^}]*)\}|[0-9]|[A-Za-z_][A-Za-z0-9_]*)"
+)
+
+# The start of a `${name:offset` or `${name[subscript` expansion, whose rest
+# is read as arithmetic.
+_ARITHMETIC_EXPANSION_START_RE = re.compile(
+    r"\$\{[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+)?(?=\[|:(?![-=+?]))"
+)
+
+# A `${...}` body that is not arithmetic: `:-`, `-`, `#`, `%`, `/`, `^`, `,`, `@`.
+_NON_ARITHMETIC_BODY_RE = re.compile(r":?[-=+?]|[#%/^,@]")
+
+
+def _expansion_arithmetic(match: re.Match) -> str:
+    """The text of an expansion that bash reads as arithmetic."""
+    body = match.group(2) or ""
+    return "" if _NON_ARITHMETIC_BODY_RE.match(body) else body
 
 # Words that run another command and whose own options this guard does not
 # model. `env GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD` put the assignment
@@ -1885,7 +1906,7 @@ def _arithmetic_names(text: str) -> list[str]:
     """
     return re.findall(
         r"[A-Za-z_][A-Za-z0-9_]*",
-        _EXPANSION_RE.sub(lambda match: f" {match.group(2) or ''} ", text),
+        _EXPANSION_RE.sub(lambda match: f" {_expansion_arithmetic(match)} ", text),
     )
 
 
@@ -1932,7 +1953,10 @@ def _arithmetic_anywhere(command: str, tokens: list[str]) -> str | None:
     if any(token in ("[[", "[", "test") for token in tokens):
         operands += [right for left, right in pairs if left in ("-v", "-R")]
     # A substring offset or subscript inside `${ }` is arithmetic wherever it is.
-    expansions = " ".join(m.group(2) or "" for m in _EXPANSION_RE.finditer(command))
+    # Read to the end of the string from the first one, because a nested `${ }`
+    # in an offset ends the `[^}]*` body early (`${x:${y-0},HOME=1}`).
+    start = _ARITHMETIC_EXPANSION_START_RE.search(command)
+    expansions = command[start.end() :] if start else ""
     return _loaded_name(
         _arithmetic_names(" ".join(operands) + " " + command.partition("$[")[2] + " " + expansions)
     )
