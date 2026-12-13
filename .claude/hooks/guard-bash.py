@@ -1911,7 +1911,9 @@ def _loaded_name(assigned: list[str]) -> str | None:
             return word
         # `read $n` and `printf -v $n` assign the name `n` holds, which the
         # guard cannot see (#543).
-        if word.startswith("$"):
+        # Bash expands the whole word first, so `read HO$n` assigns HOME when
+        # `n=ME`: any `$` before a subscript can build the name.
+        if "$" in word.partition("[")[0].partition("=")[0]:
             return _VARIABLE_NAME
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):

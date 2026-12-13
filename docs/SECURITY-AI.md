@@ -232,7 +232,7 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   positional parameter and `$@` or `$*` inside arithmetic are refused before a
   guarded command, because their value is unknown. So is a name held in a
   variable where one of these assigns it (`read $n`, `printf -v $n`,
-  `local $n=x`, `(( $n = 1 ))`), since the guard cannot see which name it is.
+  `read HO$n`, `local $n=x`, `(( $n = 1 ))`), since the guard cannot see which name it is.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.
