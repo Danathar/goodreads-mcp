@@ -221,8 +221,16 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   or `pytest` refused (`HOME=planted; git log -p`). So does assigning `HOME`,
   `PATH`, `XDG_CONFIG_HOME`, `PAGER`, `EDITOR`, `VISUAL`, `BASH_ENV`, `ENV`, or
   a name starting `GIT_`, `LD_`, `PYTHON`, `PYTEST_` or `LESS`, through `read`,
-  `mapfile`, `readarray`, `printf -v`, `getopts`, `for`, `select`, `let` or an
-  arithmetic assignment such as `(( HOME = 1 ))`.
+  `mapfile`, `readarray`, `printf -v`, `getopts`, `for`, `select`, `let`,
+  `local`, `wait -p`, a `{HOME}>file` redirection or an arithmetic assignment
+  such as `(( HOME = 1 ))`, `$[HOME=7]` or `[[ x=HOME=1 -eq 1 ]]`. A `$[ ]`,
+  a `[[ ]]` number test, a `[[ -v name[sub] ]]`, a `${x:off}` or `${a[sub]}`
+  expansion or a `((` anywhere in the string counts for every guarded command
+  in it, even one written before it; for the last three it reads every word
+  after the first one, so `echo ${x:0}; git log -1 --grep=HOME` is refused. A
+  `read` or `printf -v` subscript is read as arithmetic too. `$_`, a
+  positional parameter and `$@` or `$*` inside arithmetic are refused before a
+  guarded command, because their value is unknown.
 - **configuration removal**: taking away the `GIT_CONFIG_*` settings that carry
   `safe.bareRepository`. `unset` of a name starting `GIT_CONFIG`, `export -n`
   or `declare +x` gets a later command that names `git` or `pytest` refused.
