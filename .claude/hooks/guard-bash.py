@@ -148,6 +148,7 @@ here, change the tables there.
 
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import itertools
 import json
@@ -1018,8 +1019,46 @@ def _is_redirection(token: str) -> bool:
 _BEFORE_TEST = frozenset({"!", "if", "elif", "while", "until", "then", "else", "do", "{", "time"})
 
 
+def _unquoted(word: str) -> str:
+    """`word` as typed, with every quoted or escaped character, and the quote
+    marks themselves, replaced by a NUL.
+
+    What is left is the text the shell reads as syntax, so a `$[` or a `]` in
+    it is a real one wherever it stands in the word: `]"z"`, `]\\z` and
+    `"x"$[` each carry one. The lexer's word for them (`]z`, `]z`, `x$[`) has
+    lost which characters were quoted.
+    """
+    out: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(word):
+        ch = word[i]
+        if quote:
+            out.append("\0")
+            if ch == "\\" and quote == '"' and i + 1 < len(word):
+                i += 1
+                out.append("\0")
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\":
+            out.append("\0\0")
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+            out.append("\0")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _span_end(
-    tokens: list[str], start: int, command: list[str], typed: list[str]
+    tokens: list[str],
+    start: int,
+    command: list[str],
+    typed: list[str],
+    masked: list[str],
+    closers: tuple[list[int], list[int]],
 ) -> int | None:
     """The index of the token that closes the expression opened at `start`,
     when the separators inside it are not command separators; else None.
@@ -1031,29 +1070,34 @@ def _span_end(
     its `-eq` or inside its `$[ ]`. A span with no closing token is not one:
     bash fails to parse it, and it is split as before.
 
-    `typed` holds the words as typed, one for each token. The lexer drops
-    quotes, so a quoted `'$['` or `'[['` reads here as the real opener, and the
-    span then ran to the next `]` and glued every separator and command in
-    between into one list, the git command among them. An opener or a closer
-    that is quoted or escaped is a plain word, not one.
+    `typed` holds the words as typed, one for each token, and `masked` the same
+    words through `_unquoted`. The lexer drops quotes, so a quoted `'$['` or
+    `'[['` reads here as the real opener, and the span then ran to the next `]`
+    and glued every separator and command in between into one list, the git
+    command among them. An opener or a closer that is quoted or escaped is a
+    plain word, not one. Whether it is quoted is decided at its own position in
+    the typed word, not for the word as a whole: `"x"$[` and `]"z"` still open
+    and close a span, and reading them as plain words let
+    `echo $[ 1 && 1,HOME=2 ]"z" ; git log -p` set HOME unseen.
+
+    `closers` holds the indexes of the tokens that can close a `$[` and of the
+    ones that can close a `[[`, found once for the whole command, so a run of
+    openers with no closer is not scanned to its end from each of them.
     """
-    token = tokens[start]
-    if typed[start] != token:
-        return None
-    if "$[" in token and "]" not in token.rsplit("$[", 1)[1]:
-        closes = lambda t: "]" in t and not _is_operator(t)  # noqa: E731
-    elif token == "[[" and all(word in _BEFORE_TEST for word in command):
-        closes = lambda t: t == "]]"  # noqa: E731
+    if "$[" in masked[start]:
+        if "]" in masked[start].rsplit("$[", 1)[1]:
+            return None
+        found = closers[0]
+    elif (
+        tokens[start] == "[["
+        and typed[start] == "[["
+        and all(word in _BEFORE_TEST for word in command)
+    ):
+        found = closers[1]
     else:
         return None
-    return next(
-        (
-            i
-            for i in range(start + 1, len(tokens))
-            if typed[i] == tokens[i] and closes(tokens[i])
-        ),
-        None,
-    )
+    at = bisect.bisect_right(found, start)
+    return found[at] if at < len(found) else None
 
 
 def _simple_commands(
@@ -1069,10 +1113,18 @@ def _simple_commands(
     commands: list[list[str]] = [[]]
     if typed is not None and len(typed) != len(tokens):
         typed = None
+    masked: list[str] = []
+    closers: tuple[list[int], list[int]] = ([], [])
+    if typed is not None:
+        masked = [_unquoted(word) for word in typed]
+        closers = (
+            [i for i, t in enumerate(tokens) if "]" in masked[i] and not _is_operator(t)],
+            [i for i, word in enumerate(typed) if word == "]]"],
+        )
     end = -1  # the token that closes the span being read
     for index, token in enumerate(tokens):
         if typed is not None and index > end:
-            closing = _span_end(tokens, index, commands[-1], typed)
+            closing = _span_end(tokens, index, commands[-1], typed, masked, closers)
             if closing is not None:
                 end = closing
         if index <= end:

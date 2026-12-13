@@ -699,6 +699,15 @@ class ArithmeticSpanTests(unittest.TestCase):
         # An unquoted opener closed only by a quoted closer is not a span.
         "echo $[ 1 ; HOME=/tmp/x ; git log -p ; echo ']'",
         "[[ 1 -eq 1 ; HOME=/tmp/x ; git log -p ; ']]'",
+        # Quoted text attached to a real opener or closer does not make the
+        # word a plain one: it is decided where the `$[` or `]` stands.
+        "echo $[ 1 && 1,HOME=2 ]\"z\" ; git log -p",
+        "echo \"x\"$[ 1 && 1,HOME=2 ] ; git log -p",
+        "echo $[ 1 || 1,PATH=/x ]\"\" ; git log -p",
+        "echo $[ 1 && 1,HOME=2 ]\\z ; git log -p",
+        "echo $[ 1 && 1,HOME=2 ]'z' ; git log -p",
+        "echo 'x'$[ 1 && 1,HOME=2 ] ; git log -p",
+        "echo \\x$[ 1 && 1,HOME=2 ] ; git log -p",
     )
     ALLOWED = (
         "echo $[ 1 + 2 ]; git log -p",
@@ -707,6 +716,8 @@ class ArithmeticSpanTests(unittest.TestCase):
         "[[ -f x && -d y ]] && git log -p",
         "git log -p; [[ HOME=1 -eq 1 ]]",
         "echo [[ a && b ]]; git log -p",
+        "echo $[ 1 && 2 ]\"z\" ; git log -p",
+        "echo \"x\"$[ 1 && 2 ] ; git log -p",
     )
 
     @classmethod
