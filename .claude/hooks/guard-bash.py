@@ -1018,7 +1018,9 @@ def _is_redirection(token: str) -> bool:
 _BEFORE_TEST = frozenset({"!", "if", "elif", "while", "until", "then", "else", "do", "{", "time"})
 
 
-def _span_end(tokens: list[str], start: int, command: list[str]) -> int | None:
+def _span_end(
+    tokens: list[str], start: int, command: list[str], typed: list[str]
+) -> int | None:
     """The index of the token that closes the expression opened at `start`,
     when the separators inside it are not command separators; else None.
 
@@ -1028,25 +1030,49 @@ def _span_end(tokens: list[str], start: int, command: list[str]) -> int | None:
     own and the name checks (`_changes_the_environment`) never saw it beside
     its `-eq` or inside its `$[ ]`. A span with no closing token is not one:
     bash fails to parse it, and it is split as before.
+
+    `typed` holds the words as typed, one for each token. The lexer drops
+    quotes, so a quoted `'$['` or `'[['` reads here as the real opener, and the
+    span then ran to the next `]` and glued every separator and command in
+    between into one list, the git command among them. An opener or a closer
+    that is quoted or escaped is a plain word, not one.
     """
     token = tokens[start]
+    if typed[start] != token:
+        return None
     if "$[" in token and "]" not in token.rsplit("$[", 1)[1]:
         closes = lambda t: "]" in t and not _is_operator(t)  # noqa: E731
     elif token == "[[" and all(word in _BEFORE_TEST for word in command):
         closes = lambda t: t == "]]"  # noqa: E731
     else:
         return None
-    return next((i for i in range(start + 1, len(tokens)) if closes(tokens[i])), None)
+    return next(
+        (
+            i
+            for i in range(start + 1, len(tokens))
+            if typed[i] == tokens[i] and closes(tokens[i])
+        ),
+        None,
+    )
 
 
-def _simple_commands(tokens: list[str]) -> list[list[str]]:
+def _simple_commands(
+    tokens: list[str], typed: list[str] | None = None
+) -> list[list[str]]:
     """Split on separators. Redirection operators stay in their command, and
-    so does what a `$[ ... ]` or a command-position `[[ ... ]]` spans."""
+    so does what a `$[ ... ]` or a command-position `[[ ... ]]` spans.
+
+    `typed` is the same words as typed (`_raw_tokens`). Without it, or when it
+    does not line up with `tokens` one for one, no span is read and every
+    separator splits, which only ever means more commands are checked.
+    """
     commands: list[list[str]] = [[]]
+    if typed is not None and len(typed) != len(tokens):
+        typed = None
     end = -1  # the token that closes the span being read
     for index, token in enumerate(tokens):
-        if index > end:
-            closing = _span_end(tokens, index, commands[-1])
+        if typed is not None and index > end:
+            closing = _span_end(tokens, index, commands[-1], typed)
             if closing is not None:
                 end = closing
         if index <= end:
@@ -1056,6 +1082,11 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
         else:
             commands[-1].append(token)
     return [c for c in commands if c]
+
+
+def _commands_of(text: str) -> list[list[str]]:
+    """The simple commands of `text`, read with quoting taken into account."""
+    return _simple_commands(_tokenise(text), _raw_tokens(text))
 
 
 def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
@@ -2500,7 +2531,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # leaving.
         made = _made_before
         # Taken from the end; an `eval` puts the commands of its string next.
-        pending = _simple_commands(tokens)[::-1]
+        pending = _simple_commands(tokens, _raw_tokens(command))[::-1]
         while pending:
             _spend()
             words = pending.pop()
@@ -2575,7 +2606,7 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             if head[:1] == ["eval"]:
                 text = " ".join(head[2:] if head[1:2] == ["--"] else head[1:])
                 try:
-                    pending.extend(_simple_commands(_tokenise(text))[::-1])
+                    pending.extend(_commands_of(text)[::-1])
                 except ValueError:
                     if _GUARDED_WORD_RE.search(text):
                         raise Denied(

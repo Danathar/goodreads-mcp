@@ -687,6 +687,18 @@ class ArithmeticSpanTests(unittest.TestCase):
         "[[ 1 -eq 1 && x=HOME=2 -ne 0 ]]; git log -p",
         "[[ ( 1 -eq 1 ) && HOME=2 -ne 0 ]]; git log -p",
         "if [[ 1 -eq 1 && HOME=2 -ne 0 ]]; then git log -p; fi",
+        # A quoted or escaped opener or closer is a plain word, so what stands
+        # between them is still separate commands.
+        "echo '$[' ; HOME=/tmp/x ; git log -p ; echo ']'",
+        "echo \"$[\" ; HOME=/tmp/x ; git log -p ; echo \"]\"",
+        "echo \\$[ ; HOME=/tmp/x ; git log -p ; echo ']'",
+        "'[[' ; HOME=/tmp/x ; git log -p ; ']]'",
+        "'[[' ; export GIT_EXTERNAL_DIFF=prog ; git diff HEAD~1 HEAD ; ']]'",
+        "echo '$[' ; cd /tmp && git diff -- x .env ; echo ']'",
+        "echo '$[' ; git diff --no-index /etc/passwd /dev/null ; echo ']'",
+        # An unquoted opener closed only by a quoted closer is not a span.
+        "echo $[ 1 ; HOME=/tmp/x ; git log -p ; echo ']'",
+        "[[ 1 -eq 1 ; HOME=/tmp/x ; git log -p ; ']]'",
     )
     ALLOWED = (
         "echo $[ 1 + 2 ]; git log -p",
