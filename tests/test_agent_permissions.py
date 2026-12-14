@@ -381,6 +381,25 @@ _DENIED = [
     (": HOME=1; [[ $_ -eq 1 ]]; git log -1", "assigned or unset earlier"),
     (": HOME=1; echo $[ $_ ]; git log -1", "assigned or unset earlier"),
     ("set -- HOME=1; (( $1 )); git log -1", "assigned or unset earlier"),
+    # The braced forms with any operator after the special parameter (#542)
+    ("set -- HOME=1; (( ${1?} )); git log -1", "assigned or unset earlier"),
+    (": HOME=1; (( ${_?} )); git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; (( ${@?} )); git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; [[ ${1?} -eq 1 ]]; git log -1", "assigned or unset earlier"),
+    ("set -- HOME=1; echo $[ ${1?} ]; git log -1", "assigned or unset earlier"),
+    # `source` and `.` run text the guard cannot read in this shell (#547)
+    ("source <(echo HOME=/tmp); git log -1", "runs a file's text"),
+    (". /dev/stdin <<< HOME=/tmp; git log -1", "runs a file's text"),
+    (". ./env.sh; git status", "runs a file's text"),
+    ("builtin source x; git log -1", "runs a file's text"),
+    ("eval 'source x'; git log -1", "runs a file's text"),
+    (". x; source y; git log -1", "`.` earlier in this string"),
+    # A leading assignment or `time` keeps the file's assignments too
+    ("FOO=1 source x; git log -1", "runs a file's text"),
+    ("FOO=1 . x; git log -1", "runs a file's text"),
+    ("time source x; git log -1", "runs a file's text"),
+    ("time -p source x; git log -1", "runs a file's text"),
+    ("time builtin source x; git log -1", "runs a file's text"),
     ("wait -pHOME; git log -1", "assigned or unset earlier"),
     ("wait -n -fp GIT_CONFIG_COUNT; git log -p", "assigned or unset earlier"),
     # A subscript is arithmetic wherever bash evaluates it, so it assigns too
@@ -428,6 +447,131 @@ _DENIED = [
     ("eval '[[ 0 -eq 1 || HOME=3 -eq 3 ]]'; git log -p", "assigned or unset earlier"),
     ("eval 'echo $[ HOME=7 ]'; git log -p", "assigned or unset earlier"),
     ("if [[ 1 -lt PATH=2 ]]; then git log -1; fi", "assigned or unset earlier"),
+    # A name held in a variable is a name the guard cannot read: with n=HOME
+    # each of these sets HOME (or drops GIT_CONFIG_COUNT) for git (#543)
+    (
+        "for n in HOME; do f() { local $n=/tmp; git log -1; }; done; f",
+        "assigned or unset earlier",
+    ),
+    ("f() { local $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local ${n}ME=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local HO$n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local -- $n; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local -n r=$n; read r < f; git log -1; }; f", "assigned or unset earlier"),
+    ("for n in HOME; do let $n=1; git log -1; done", "assigned or unset earlier"),
+    ('let "$n = 1"; git log -1', "assigned or unset earlier"),
+    ("let ${n}ME=1; git log -1", "assigned or unset earlier"),
+    ("let $n++; git log -1", "assigned or unset earlier"),
+    ("read $n < f; git log -1", "assigned or unset earlier"),
+    ("read -r HO$n < f; git log -1", "assigned or unset earlier"),
+    ('IFS= read -r "$n" < f; git log -1', "assigned or unset earlier"),
+    ("printf -v $n x; git log -1", "assigned or unset earlier"),
+    ("printf -v$n x; git log -1", "assigned or unset earlier"),
+    ("printf -v ${n}ME x; git log -1", "assigned or unset earlier"),
+    ("(( $n = 1 )); git log -1", "assigned or unset earlier"),
+    ("(( ${n}ME = 1 )); git log -1", "assigned or unset earlier"),
+    ("(( HO$n = 1 )); git log -1", "assigned or unset earlier"),
+    ("(( x = 1, $n += 2 )); git log -1", "assigned or unset earlier"),
+    ("(( $n++ )); git log -1", "assigned or unset earlier"),
+    ("(( ++$n )); git log -1", "assigned or unset earlier"),
+    ('(( "$n" = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( "$n"++ )); git log -1', "assigned or unset earlier"),
+    ('(( "${n}ME" = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( ++"$n" )); git log -1', "assigned or unset earlier"),
+    ('(( "$n"[0] = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( "$n"ME = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( "${n}"ME = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( "$n " = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( $n"" = 1 )); git log -1', "assigned or unset earlier"),
+    ('(( "$n"[0]"" = 1 )); git log -1', "assigned or unset earlier"),
+    ('echo $[ "$n" = 1 ]; git log -1', "assigned or unset earlier"),
+    (": ${!n:=/tmp}; git log -1", "assigned or unset earlier"),
+    (": ${!n=/tmp}; git log -1", "assigned or unset earlier"),
+    ("(( $n[0] = 1 )); git log -1", "assigned or unset earlier"),
+    ("echo $[ $n = 1 ]; git log -1", "assigned or unset earlier"),
+    ("[[ $n=1 -eq 1 ]]; git log -1", "assigned or unset earlier"),
+    ("echo ${x:$n=1}; git log -1", "assigned or unset earlier"),
+    ("mapfile $n < f; git log -1", "assigned or unset earlier"),
+    ('read -r $n < <(echo hi); git log -1', "assigned or unset earlier"),
+    ('read -r HOME < <(echo "$y"); git log -1', "assigned or unset earlier"),
+    ('unset GIT_CONFIG_COUNT <(:); git log -1', "assigned or unset earlier"),
+    ('export HOME=/tmp >(:); git log -1', "export-family"),
+    ('let HOME=1 <(:); git log -1', "assigned or unset earlier"),
+    ('f() { local HOME=/tmp <(:); git log -1; }; f', "assigned or unset earlier"),
+    ('read -r HOME <(:) < f; git log -1', "assigned or unset earlier"),
+    ('getopts ab HOME <(:); git log -1', "assigned or unset earlier"),
+    ('n=GIT_CONFIG_COUNT; unset x <(:) $n; git log -1', "assigned or unset earlier"),
+    ('f() { local x <(:) $n=/tmp; git log -1; }; f', "assigned or unset earlier"),
+    ('unset x <(:)>/dev/null $n; git log -1', "assigned or unset earlier"),
+    ('unset x <(echo <(:)) $n; git log -1', "assigned or unset earlier"),
+    ('unset x >(:) $n; git log -1', "assigned or unset earlier"),
+    # A case pattern's `(` and `)` inside a substitution do not close it: the
+    # commands in its arms are still segments of their own, checked as such.
+    (': <(case x in x) cd /tmp && git status;; esac)', "move the shell out of this checkout"),
+    (': <(case x in (x) cd /tmp && git status;; esac)', "move the shell out of this checkout"),
+    (': <(case x in *) unset GIT_CONFIG_COUNT; git log -1;; esac)', "assigned or unset earlier"),
+    # ...and its `esac` ends that, so the substitution's own `)` still hands
+    # the words after it back to the command that holds it.
+    ('unset x <(case y in y) :;; esac) $n; git log -1', "assigned or unset earlier"),
+    # Only a `case` in command position opens one; an argument does not.
+    ('unset x <(echo case) $n; git log -1', "assigned or unset earlier"),
+    # A case after a leading keyword is at command position too...
+    (': <(if :; then case x in x) cd /tmp && git status;; esac; fi)', "move the shell out of this checkout"),
+    ('unset x <(if :; then case a in a) :;; esac; fi) $n; git log -1', "assigned or unset earlier"),
+    # ...and one inside a function body is seen by the plain reading, which
+    # splits at every paren, even where the joined reading loses track.
+    (': <(f() { case x in x) cd /tmp && git status;; esac; }; f)', "move the shell out of this checkout"),
+    (': <(f() { case x in x) unset GIT_CONFIG_COUNT; git log -1;; esac; }; f)', "assigned or unset earlier"),
+    # A quoted or escaped `<(` is a plain word: it opens no substitution, so
+    # the names after it are still operands.
+    ("unset '<(' x GIT_CONFIG_COUNT; git log -1", "assigned or unset earlier"),
+    ("export '<(' x HOME=/tmp; git log -1", "export-family"),
+    ("read -r '<(' x HOME < f; git log -1", "assigned or unset earlier"),
+    ("unset \\<\\( x GIT_CONFIG_COUNT; git log -1", "assigned or unset earlier"),
+    # ...nor does it hide a name held in a variable after it (#543).
+    ("for n in HOME; do f() { local '<(' $n=/tmp; git log -1; }; done; f", "assigned or unset earlier"),
+    ('for n in HOME; do f() { local "<(" $n=/tmp; git log -1; }; done; f', "assigned or unset earlier"),
+    ("f() { local \\<\\( $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '>(' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("unset '<(' $n; git log -1", "assigned or unset earlier"),
+    ("unset '<(' $n ')'; git log -1", "assigned or unset earlier"),
+    ("read -r '<(' $n < f; git log -1", "assigned or unset earlier"),
+    ("declare '<(' $n=1; git log -1", "export-family"),
+    # A quoted `)` inside a real substitution does not close it, so the name
+    # after the substitution is still an operand of the command holding it.
+    ("unset x <(echo ')') $n; git log -1", "assigned or unset earlier"),
+    # Any quoted or escaped operator is a plain word before `$n`, not only a
+    # paren: bash passes it to the builtin and still acts on the next word.
+    ("f() { local '<' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '>' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '|' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local ';' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '&' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local '<<' $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("f() { local \\< $n=/tmp; git log -1; }; f", "assigned or unset earlier"),
+    ("unset '<' $n; git log -1", "assigned or unset earlier"),
+    ("unset ';' $n; git log -1", "assigned or unset earlier"),
+    ("read -r '<' $n < f; git log -1", "assigned or unset earlier"),
+    ("declare '>' $n=1; git log -1", "export-family"),
+    ("export '<' $n=/tmp; git log -1", "export-family"),
+    # `local HO$n` makes the name HO$n spells local, so git in the function
+    # runs without HOME; only the `$` in the name operand shows it.
+    ("f() { local HO$n; git log -1; }; f", "assigned or unset earlier"),
+    # The plain reading keeps main's tokens, quoted parens included, so what
+    # main refuses stays refused whatever the joined reading makes of it.
+    ("rm -rf tests && cp -P out tests && ')' cd tests && git diff -- .profile .bashrc", "move the shell out of this checkout"),
+    ("cd /tmp; '<(' git diff -- x .env", "move the shell out of this checkout"),
+    ("mapfile -t ${n}ME < f; git log -1", "assigned or unset earlier"),
+    ("readarray $n < f; git log -1", "assigned or unset earlier"),
+    ("sleep 0 & wait -n -p $n; git log -1", "assigned or unset earlier"),
+    ("wait -p$n; git log -1", "assigned or unset earlier"),
+    ("getopts ab $n; git log -1", "assigned or unset earlier"),
+    ("getopts -- ab HO$n; git log -1", "assigned or unset earlier"),
+    ("for n in GIT_CONFIG_COUNT; do unset $n; git log -1; done", "assigned or unset earlier"),
+    ("unset -v ${n}; git log -1", "assigned or unset earlier"),
+    ("declare $n=/tmp; git log -1", "export-family"),
+    ("typeset ${n}ME=/tmp; git log -1", "export-family"),
+    ("export $n=/tmp; git log -1", "export-family"),
     # Nothing above joins commands, so a quoted `$[` or `[[`, or a `[[` case
     # pattern, still leaves every command after it checked on its own
     ("echo '$[' ; cd /tmp && git diff -- x .env; echo ']'", "may move the shell out"),
@@ -1248,6 +1392,30 @@ _PERMITTED = [
     "read -r line < README.md; git log -1",
     "while read -r line; do git log -1; done < README.md",
     "IFS= read -r line < README.md; git status",
+    # The commands inside a process substitution are not operands of the
+    # builtin that reads it: `$y` there is a value, not a name assigned.
+    'read -r x < <(echo "$y"); git log -1',
+    'mapfile -t a < <(grep x "$f"); git status',
+    # A case inside a substitution whose arms change nothing git loads
+    "cat <(case x in x) echo hi;; esac); git log -1",
+    # A `$` inside a process substitution is a value read in a subshell, not
+    # a name the builtin outside it assigns, on either reading of the command.
+    'unset FOO <(echo "$y"); git log -1',
+    'unset x >(cat "$f"); git log -1',
+    "let i=1 <(echo $y=1); git log -1",
+    "f() { local x <(echo $y=1); git log -1; }; f",
+    "f() { local -n r <(echo $y); git log -1; }; f",
+    # Next to a substitution, only a quoted paren is kept as typed: a
+    # backslash-newline and an ANSI-C quoted word still read as bash reads them.
+    "cat <(:); pytest -q \\\n  tests/test_config.py",
+    "cat <(:); $'\\x67it' status",
+    # A value read through `$` in `local` is not a name, with or without an
+    # option that is not `-n`; and `source` refuses only a later guarded command.
+    "f() { local name=$PWD; git log -1; }; f",
+    "f() { local -r x=$PWD; git log -1; }; f",
+    "source ./env.sh; echo ok",
+    # A `time -p` with nothing after it times nothing and sources nothing.
+    "time -p; git log -1",
     "read -p HOME line < README.md; git log -1",  # HOME is the prompt
     "printf %s HOME; git log -1",
     "if true\nthen\ngit log -1\nfi",
@@ -1264,6 +1432,22 @@ _PERMITTED = [
     "[[ -v a[1] ]]; git log -1",
     "f() { local line=x; }; f; git log -1",
     "f() { local p=$PATH; }; f; git log -1",
+    # A `$` read as a value, not as the name assigned, stays allowed (#543)
+    "let i=$i+1; git log -1",
+    "wait $pid; git log -1",
+    # `wait` operands are job ids and assign nothing; only `-p NAME` does
+    "wait HOME; git log -1",
+    "wait GIT_CONFIG_COUNT; git log -1",
+    "wait $!; git log -1",
+    "wait -n $pid; git log -1",
+    ": ${!n}; git log -1",
+    ": ${!n:-x}; git log -1",
+    # `${_x}` is a name of its own, not `$_` (#542); a `source` after the
+    # guarded command cannot reach it, and `.` as an operand runs nothing (#547)
+    "(( x = ${_x} + ${_1} + ${__} )); git log -1",
+    "git log -1; source x",
+    "cd .; git log -1",
+    "f() { local p=${PATH}x; }; f; git log -1",
     "echo $[1+2]; git log -1",
     ": {fd}>/dev/null; git log -1",
     "echo {HOME} x; git log -1",
@@ -1597,6 +1781,53 @@ def test_a_command_refused_as_typed_keeps_its_own_reason(guard):
     command = "git diff --no-index /dev/null .env \\\n  HEAD"
     reason = guard.decide(command, _ROOT)
     assert reason == guard._decide_extglob(command, _ROOT)
+
+
+@pytest.mark.parametrize(
+    ("command", "segments"),
+    [
+        # A substitution is one word of its command; its contents are commands
+        # of their own, and the words after it stay with the command.
+        ("unset x <(:) $n", [["unset", "x", "<(", ")", "$n"], [":"]]),
+        # A case pattern's `)` or `(` inside a substitution only separates.
+        (": <(case x in x) cd /tmp;; esac) y",
+         [[":", "<(", ")", "y"], ["case", "x", "in", "x"], ["cd", "/tmp"], ["esac"]]),
+        (": <(case x in (x) cd /tmp;; esac) y",
+         [[":", "<(", ")", "y"], ["case", "x", "in"], ["x"], ["cd", "/tmp"], ["esac"]]),
+        # A case after a leading keyword is at command position too.
+        (": <(if :; then case x in x) cd /tmp;; esac; fi) y",
+         [[":", "<(", ")", "y"], ["if", ":"], ["then", "case", "x", "in", "x"], ["cd", "/tmp"], ["esac"], ["fi"]]),
+        # An argument `case`, or an `esac` with no case open, changes nothing.
+        (": <(echo case) y", [[":", "<(", ")", "y"], ["echo", "case"]]),
+        (": <(esac) y", [[":", "<(", ")", "y"], ["esac"]]),
+        # A plain `(` inside a substitution is grouping: its `)` closes it, not
+        # the substitution, and adds no `)` to the command it returns to.
+        (": <( (echo a) ) y", [[":", "<(", ")", "y"], ["echo", "a"]]),
+        # The case count belongs to the innermost substitution.
+        (": <(: <(case x in x) a;; esac) b) c",
+         [[":", "<(", ")", "c"], [":", "<(", ")", "b"], ["case", "x", "in", "x"], ["a"], ["esac"]]),
+        (": <(case x in x) :;; esac <(case y in y) b;; esac) c) d",
+         [[":", "<(", ")", "d"], ["case", "x", "in", "x"], [":"], ["esac", "<(", ")", "c"],
+          ["case", "y", "in", "y"], ["b"], ["esac"]]),
+        # Outside every substitution a case and a stray `)` are separators.
+        ("case x in x) :;; esac", [["case", "x", "in", "x"], [":"], ["esac"]]),
+        (": <(:)) y", [[":", "<(", ")"], [":"], ["y"]]),
+    ],
+)
+def test_the_joined_reading_splits(guard, monkeypatch, command, segments):
+    # The plain reading refuses every case-in-substitution row on its own, so
+    # the joined splitter's bookkeeping is pinned here, by what it returns.
+    monkeypatch.setattr(guard, "_split_mode", "joined")
+    assert guard._simple_commands_joined(guard._tokenise(command)) == segments
+
+
+def test_a_decision_leaves_the_splitting_on_the_joined_reading(guard):
+    # decide() reads a command once per splitting; a later caller of the
+    # splitter must not see whichever reading the last decision ended on.
+    assert guard.decide("unset x <(:) $n; git log -1", _ROOT) is not None
+    assert guard._split_mode == "joined"
+    assert guard.decide("git status --short", _ROOT) is None
+    assert guard._split_mode == "joined"
 
 
 def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
@@ -2184,6 +2415,12 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'if head[:1] == ["eval"]:',
         "if False:",
         "eval 'unset GIT_CONFIG_COUNT'; git log -p",
+    ),
+    (
+        "a `source` or `.` before a guarded command",
+        'if h[:1] in (["source"], ["."]):',
+        "if False:",
+        "source <(echo HOME=/tmp); git log -1",
     ),
 )
 

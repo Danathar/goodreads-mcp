@@ -289,10 +289,41 @@ _ARITHMETIC_EXPANSION_START_RE = re.compile(
 )
 
 # `$_`, `$1`, `${1}`, `${_}`, `$@` and `$*`: values the guard cannot see.
+# In the braced form any character that cannot continue a name ends the
+# special parameter, so every operator after it counts: `${1?}`, `${_?}` and
+# `${@?}` expand the value too (#542). `${_x}` is the name `_x`, not `$_`.
 _SPECIAL_EXPANSION_RE = re.compile(
-    r"\$(?:[0-9@*]|_(?![A-Za-z0-9_])|\{[#!]?(?:[0-9]+|_|[@*])[\]}:\[#%/^,@-])"
+    r"\$(?:[0-9@*]|_(?![A-Za-z0-9_])|\{[#!]?(?:[0-9]+|_|[@*])(?![A-Za-z0-9_]))"
 )
 _UNKNOWN_EXPANSION = "a special parameter (`$_`, `$1`, `$@`)"
+
+# A name held in a variable, which the guard cannot see either:
+# `for n in HOME; do local $n=/tmp; git log -1; done` set HOME for git, as
+# `read $n`, `printf -v $n`, `(( $n = 1 ))`, `let $n=1` and `unset $n` do
+# (#543). In arithmetic it is a `$` expansion right before an assignment
+# operator or next to `++`/`--`, a literal tail included (`${n}ME = 1`), so
+# a comparison such as `(( $n == 1 ))` or `(( $n <= 1 ))` stays a read.
+_VARIABLE_NAME = "a name held in a variable (`local $n=x`, `read $n`)"
+# The markers for a name the guard cannot read; each stands for "a loaded name".
+_NAME_MARKERS = (_UNKNOWN_EXPANSION, _VARIABLE_NAME)
+_ASSIGNED_EXPANSION_RE = re.compile(
+    r"\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)[A-Za-z0-9_]*(?:\[[^\]]*\])?\s*"
+    r"(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)"
+    r"|(?:\+\+|--)\s*[A-Za-z0-9_]*\$[{A-Za-z_]"
+)
+
+# `${!n:=x}` and `${!n=x}` assign the variable whose name `n` holds, as
+# `${n:=x}` assigns `n`: with n=HOME it points HOME at x for git.
+_INDIRECT_DEFAULT_RE = re.compile(r"\$\{![^}]*?:?=")
+
+
+def _holds_variable(word: str) -> bool:
+    """Whether the name part of a name operand (before `[` or `=`) holds a `$`.
+
+    `read HO$n`, `local ${n}ME=/tmp` and `wait -p $n` assign a name the guard
+    cannot read, so each counts as a loaded name (#543).
+    """
+    return "$" in word.partition("[")[0].partition("=")[0]
 
 
 def _expansion_arithmetic(match: re.Match) -> str:
@@ -1044,7 +1075,22 @@ def _tokenise(command: str) -> list[str]:
     # word. Dropping the rest of `--ignore=z#z /tmp/evil.py` would hide from
     # the guard exactly the part the shell goes on to run.
     lexer.commenters = ""
-    return list(lexer)
+    tokens = list(lexer)
+    # Quote removal makes a quoted or escaped `'<('`, `')'`, `'<'` or `';'`
+    # the same token as the real operator. On the joined reading, keep such a
+    # word as it was typed so it is a plain word that opens, closes,
+    # redirects or separates nothing: bash passes `local '<' $n=/tmp` the
+    # `'<'` as an argument and still assigns `$n`. A backslash-newline is the
+    # exception: bash removes it, and main reads it as the newline token.
+    # `_raw_tokens` splits the same way and keeps each word as typed, so the
+    # two line up word for word. Even if they did not, only the joined reading
+    # would read them; the plain reading keeps main's tokens unchanged.
+    if _split_mode == "joined":
+        tokens = [
+            typed if _is_operator(token) and typed != "\\\n" else token
+            for token, typed in zip(tokens, _raw_tokens(command))
+        ]
+    return tokens
 
 
 def _is_operator(token: str) -> bool:
@@ -1056,8 +1102,28 @@ def _is_redirection(token: str) -> bool:
     return "<" in token or ">" in token
 
 
+# Which splitting `_simple_commands` uses on this pass of `decide()`. The
+# guard runs every check twice and refuses when either pass refuses (see
+# `decide`), so a gap in one splitting is covered by the other.
+_split_mode: str = "joined"
+
+
 def _simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split on separators. Redirection operators stay in their command."""
+    """Split on separators, the way the current pass of `decide()` reads them."""
+    if _split_mode == "plain":
+        return _simple_commands_plain(tokens)
+    return _simple_commands_joined(tokens)
+
+
+def _simple_commands_plain(tokens: list[str]) -> list[list[str]]:
+    """Split on every separator, `(` and `)` included. Redirection operators
+    stay in their command.
+
+    Every command inside a process substitution or a compound command is a
+    segment of its own, so each is checked on its own; the words written after
+    a substitution's `)` become a segment of their own too, which is why the
+    joined pass below exists.
+    """
     commands: list[list[str]] = [[]]
     for token in tokens:
         if _is_operator(token) and not _is_redirection(token):
@@ -1065,6 +1131,83 @@ def _simple_commands(tokens: list[str]) -> list[list[str]]:
             continue
         commands[-1].append(token)
     return [c for c in commands if c]
+
+
+def _simple_commands_joined(tokens: list[str]) -> list[list[str]]:
+    """Split on separators. Redirection operators stay in their command.
+
+    A process substitution (`<(...)`, `>(...)`) is one word of the command it
+    stands in: the commands inside it become segments of their own, checked as
+    before, but the command that holds the substitution keeps its `<(` and the
+    `)` that closes it and carries on with the words written after it.
+    Splitting at that `)` made `unset x <(:) $n` two segments, and the name
+    after the substitution was read by nothing.
+
+    Inside a `case ... esac` that sits in a substitution, `(` and `)` are
+    pattern punctuation, not grouping: `<(case x in x) cd /tmp;; esac)` and
+    `<(case x in (x) cd /tmp;; esac)`. There they only separate segments, as
+    every `(` and `)` did before, so a pattern's `)` cannot close the
+    substitution early and fold `cd /tmp` into another command's words.
+    """
+    commands: list[list[str]] = [[]]
+    current = commands[0]
+    # One entry per `(` still open inside a process substitution: the command
+    # to return to when its `)` arrives, whether it was a `<(` / `>(`, and how
+    # many `case` words opened at command position in it are still unclosed.
+    stack: list[list] = []
+
+    def start() -> list[str]:
+        commands.append([])
+        return commands[-1]
+
+    def operator(text: str, here: list[str]) -> list[str]:
+        if not text:
+            return here
+        if _is_redirection(text):
+            here.append(text)
+            return here
+        return start()
+
+    for token in tokens:
+        if token in _PROCESS_OPENERS:
+            current.append(token)
+            stack.append([current, True, 0])
+            current = start()
+        elif not _is_operator(token):
+            # Command position: nothing in the segment yet, or only keywords
+            # that lead a command (`then case`, `do case`, `{ case`, `! case`).
+            if stack and all(w in _LEADING_KEYWORDS for w in current):
+                if token == "case":
+                    stack[-1][2] += 1
+                elif token == "esac" and stack[-1][2]:
+                    stack[-1][2] -= 1
+            current.append(token)
+        else:
+            # An operator, read one `(` or `)` at a time. Outside every
+            # substitution each one is a plain separator, as in main.
+            pending = ""
+            for ch in token:
+                if ch not in "()":
+                    pending += ch
+                    continue
+                current = operator(pending, current)
+                pending = ""
+                if not stack or stack[-1][2]:
+                    # Outside every substitution, or a case pattern's
+                    # punctuation inside one: a plain separator.
+                    current = start()
+                elif ch == "(":
+                    stack.append([current, False, 0])
+                    current = start()
+                else:
+                    current, is_process, _ = stack.pop()
+                    if is_process:
+                        current.append(")")
+            current = operator(pending, current)
+    return [c for c in commands if c]
+
+
+_PROCESS_OPENERS = ("<(", ">(")
 
 
 def _split_redirections(words: list[str]) -> tuple[list[str], list[str]]:
@@ -1879,11 +2022,21 @@ def _changes_the_environment(words: list[str]) -> str | None:
         names = [_ASSIGNMENT_RE.match(word).group(1) for word in words]
         return next((name for name in names if name not in SAFE_ENV), None)
     if words and words[0] == "unset":
+        # `unset $n` may take GIT_CONFIG_COUNT away under another name (#543).
+        if _split_mode == "joined" and any("$" in word for word in words[1:]):
+            return _VARIABLE_NAME
         return next((word for word in words[1:] if word.startswith("GIT_CONFIG")), None)
     # A builtin, a loop or an arithmetic expression that assigns a name a
     # guarded command loads from (#470). Read against `_LOADED_NAMES`, not
     # `SAFE_ENV`, so `read -r line` and `let i=1` stay ordinary work.
     assigned = _assigned_by_builtin(words)
+    # This change's own rules (#543) apply on the joined reading only, so the
+    # plain reading stays main's and the two together only add refusals.
+    if _split_mode == "joined":
+        if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
+            return _VARIABLE_NAME
+        if any(_INDIRECT_DEFAULT_RE.search(word) for word in words):
+            return _VARIABLE_NAME
     assigned += [word for word, nxt in zip(words, words[1:]) if _ARITHMETIC_ASSIGN_RE.match(nxt)]
     return _loaded_name(assigned)
 
@@ -1896,7 +2049,11 @@ def _loaded_name(assigned: list[str]) -> str | None:
     """
     for name in assigned:
         word = name
-        if word == _UNKNOWN_EXPANSION:
+        if word in _NAME_MARKERS:
+            # The variable-held name is this change's own rule, applied on the
+            # joined reading only; the plain reading is main's (see `decide`).
+            if word == _VARIABLE_NAME and _split_mode == "plain":
+                continue
             return word
         name = re.match(r"[A-Za-z0-9_]*", word).group(0)
         if name in _LOADED_NAMES or name.startswith(_LOADED_PREFIXES):
@@ -1916,7 +2073,9 @@ def _arithmetic_names(text: str) -> list[str]:
     expanded, not assigned, so it is left out, except `$_`, a positional
     parameter or `$@`/`$*`: bash evaluates the value they hold, which this
     guard cannot see (`: HOME=1; (( $_ ))` assigns HOME), so they yield
-    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name.
+    `_UNKNOWN_EXPANSION`, which `_loaded_name` treats as a loaded name. A
+    `$` expansion in an assigned position (`$n = 1`, `${n}ME++`) yields
+    `_VARIABLE_NAME` the same way, since the name it spells is unknown.
     """
     names = re.findall(
         r"[A-Za-z_][A-Za-z0-9_]*",
@@ -1924,6 +2083,9 @@ def _arithmetic_names(text: str) -> list[str]:
     )
     if _SPECIAL_EXPANSION_RE.search(text):
         names.append(_UNKNOWN_EXPANSION)
+    # Bash drops quotes in arithmetic: `(( "$n"ME = 1 ))` assigns like `$nME`.
+    if _ASSIGNED_EXPANSION_RE.search(text.replace('"', "")):
+        names.append(_VARIABLE_NAME)
     return names
 
 
@@ -2091,6 +2253,8 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
     `local` every name in their operands, read as
     assigned whether or not it is: over-refusing is the safe direction. An
     assignment in front of the builtin (`IFS= read -r HOME`) is stepped over.
+    `wait` is the one exception: its plain operands are job ids (`wait $pid`)
+    and assign nothing, so only `-p NAME` counts.
     """
 
     while words and _ASSIGNMENT_RE.match(words[0]):
@@ -2105,12 +2269,30 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
             args = args[1:]
         return [next(iter(args[_NAMED_OPERAND[name] :]), "")]
     if name == "let":
-        return re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(args))
+        # Every literal name, and a `$n` in an assigned position (#543).
+        text = " ".join(args)
+        names = re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text)
+        if _ASSIGNED_EXPANSION_RE.search(text.replace('"', "")):
+            names.append(_VARIABLE_NAME)
+        return names
     if name == "local":
         # `local NAME=value` assigns NAME in a function and every command it
         # runs, and `local -i NAME=expr` reads expr as arithmetic, so every
         # name in the operands counts, read as assigned as `let` reads them.
-        return _arithmetic_names(" ".join(args))
+        # A name operand that holds a `$` (`local $n`, `local ${n}ME=x`) and
+        # a `local -n` whose target holds one make an unknown name (#543).
+        names = _arithmetic_names(" ".join(args))
+        nameref = any(
+            word.startswith("-") and not word.startswith("--") and "n" in word
+            for word in args
+        )
+        if any(
+            _holds_variable(word) or (nameref and "$" in word)
+            for word in args
+            if not word.startswith("-")
+        ):
+            names.append(_VARIABLE_NAME)
+        return names
     if name == "printf":
         # `-v NAME` or `-vNAME`; printf takes no other option.
         option = "".join(args[:1])
@@ -2122,7 +2304,9 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
     remaining = iter(args)
     for word in remaining:
         if not word.startswith("-"):
-            names.append(word)
+            # `wait` operands are job ids (`wait $pid`); only `-p` names one.
+            if name != "wait":
+                names.append(word)
             continue
         # Letters are options until the first that takes a value, which is
         # the rest of the word or, when nothing is attached, the next word.
@@ -2469,11 +2653,30 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     """Return the reason the command is denied, or None to leave it alone."""
     # A program's command string is decided by a nested call, which shares the
     # deadline the outermost call set.
-    global _deadline
+    global _deadline, _split_mode
     outermost = _deadline is None
     if outermost:
         _deadline = time.monotonic() + _BUDGET_SECONDS
     try:
+        if not outermost:
+            return _decide_uncommented(command, cwd)
+        # Two readings of where one command ends: every `(` and `)` splits
+        # ("plain"), or a process substitution stays one word of the command
+        # that holds it ("joined", so `unset x <(:) $n` keeps `$n` with
+        # `unset`). Neither alone sees everything: the joined reading folded a
+        # `case` arm inside `<(...)` into the outer command, which the plain one
+        # checks on its own. Refusing when either refuses means the joined
+        # reading can only ever add refusals to the plain one. The joined
+        # reading also carries this change's own rule for a name held in a
+        # variable (#543), which needs a `$`. The readings differ only where a
+        # `(` or a `$` is, written or produced by an escape the decoding
+        # expands, so a command with none of them is read once: a second
+        # reading costs a whole decision out of the shared budget.
+        _split_mode = "plain"
+        reason = _decide_uncommented(command, cwd)
+        if reason is not None or not any(c in command for c in "($\\"):
+            return reason
+        _split_mode = "joined"
         return _decide_uncommented(command, cwd)
     except _OverBudget as exc:
         if outermost:
@@ -2482,6 +2685,7 @@ def decide(command: str, cwd: str | os.PathLike[str] | None = None) -> str | Non
     finally:
         if outermost:
             _deadline = None
+            _split_mode = "joined"
 
 
 def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
@@ -2522,6 +2726,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # `export GIT_EXTERNAL_DIFF=prog; git diff HEAD` is not.
         exported = False
         allexport = False
+        # Set to `source` or `.` once one has run earlier in this string.
+        sourced = None
         changed = _arithmetic_anywhere(command, tokens)
         # A `cd` into the checkout adds the directory it moves to, and every
         # later command is checked from each directory the shell may be in;
@@ -2580,6 +2786,17 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     f"list is {', '.join(sorted(SAFE_ENV))}. Run the command "
                     "without it"
                 )
+            if sourced is not None and _GUARDED_WORD_RE.search(" ".join(words)):
+                raise Denied(
+                    f"`{sourced}` earlier in this string runs a file's text as "
+                    "commands of this shell, and the guard cannot read that "
+                    "text, so what it changes reaches the guarded command "
+                    "after it: `source <(echo HOME=/tmp); git log -1` ran git "
+                    "with HOME=/tmp, which makes git read /tmp/.gitconfig, and "
+                    "`unset GIT_CONFIG_COUNT` there switches off "
+                    "safe.bareRepository. Run the guarded command in a call "
+                    "of its own"
+                )
             # Armed after this command has been judged, so the rule stays
             # ordered: an export reaches what bash runs after it, never what
             # ran before it.
@@ -2590,6 +2807,28 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
+            # `source` and `.` run a file's text in this shell, as `eval` runs
+            # its string, but the text is not in the command, so it cannot be
+            # read the way `eval`'s is: `source <(echo HOME=/tmp)` and
+            # `. /dev/stdin <<< HOME=/tmp` set HOME for a later git (#547).
+            # A leading `NAME=value` or `time` (with its `-p`) does not stop
+            # them either: `FOO=1 source x` and `time -p . x` keep the file's
+            # assignments in this shell, so step over those, then over any
+            # `command` or `builtin` behind them.
+            h = head
+            while True:
+                i = 0
+                while i < len(h) and _ASSIGNMENT_RE.match(h[i]):
+                    i += 1
+                if i < len(h) and h[i] == "time":
+                    i += 1
+                    while i < len(h) and h[i] == "-p":
+                        i += 1
+                if i == 0:
+                    break
+                h = _command_words(h[i:])
+            if h[:1] in (["source"], ["."]):
+                sourced = sourced or h[0]
             changed = changed or _changes_the_environment(head) or _descriptor_variable(words)
             for directory in directories:
                 _check_command(words, directory, made=made)
