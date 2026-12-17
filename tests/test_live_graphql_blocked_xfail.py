@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from goodreads_mcp import server
-from goodreads_mcp.client import GraphQLBlocked
+from goodreads_mcp.client import GraphQLBlocked, WAFChallenge
 
 live = importlib.import_module("tests.e2e.test_smoke_live")
 
@@ -28,21 +28,36 @@ _APPROVED = {
     "test_popular_books_month_paginates_live",
 }
 
+# The page-route tests the owner approved to count `WAFChallenge` as an expected
+# failure, because Goodreads challenges those pages intermittently (#548):
+# https://github.com/Danathar/goodreads-mcp/issues/548
+_APPROVED_WAF = {
+    "test_author_books_live",
+    "test_get_editions_live",
+    "test_list_shelves_live",
+}
+
 
 def test_only_the_approved_live_tests_accept_the_graphql_block():
     marked = set()
+    waf_marked = set()
     for name, test in vars(live).items():
         if not name.startswith("test_"):
             continue
         for mark in getattr(test, "pytestmark", []):
             if mark.name != "xfail":
                 continue
-            # No xfail may be wider than one named error (#421, #499).
-            assert mark.kwargs["raises"] in (GraphQLBlocked, server.ShelfFeedUnavailable)
+            # No xfail may be wider than named errors (#421, #499, #548).
+            raises = mark.kwargs["raises"]
+            errors = set(raises) if isinstance(raises, tuple) else {raises}
+            assert errors <= {GraphQLBlocked, server.ShelfFeedUnavailable, WAFChallenge}
             assert mark.kwargs["strict"] is False
-            if mark.kwargs["raises"] is GraphQLBlocked:
+            if GraphQLBlocked in errors:
                 marked.add(name)
+            if WAFChallenge in errors:
+                waf_marked.add(name)
     assert marked == _APPROVED
+    assert waf_marked == _APPROVED_WAF
 
 
 def _reviews(count: int, **extra: Any) -> dict[str, Any]:

@@ -105,6 +105,9 @@ In rough order of robustness:
    past the first chart page, and `test_graphql_config_resolves_live`) are
    expected failures on `GraphQLBlocked` alone, by owner decision on #499;
    do not mark any other test that way without a new one.
+   The same holds for the three page-route tests `test_author_books_live`,
+   `test_get_editions_live` and `test_list_shelves_live`, expected failures on
+   `WAFChallenge` alone by owner decision on #548.
 4. **Scraped HTML** — `list_shelves` only, and explicitly best-effort: it
    regexes `shelf=` and `tag=` params out of the public profile page
    `/user/show/{uid}` (the review-list page `/review/list/{uid}` went

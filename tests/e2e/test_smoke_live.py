@@ -15,7 +15,7 @@ import pytest
 
 from goodreads_mcp import client as client_mod
 from goodreads_mcp import server
-from goodreads_mcp.client import GoodreadsClient, GraphQLBlocked
+from goodreads_mcp.client import GoodreadsClient, GraphQLBlocked, WAFChallenge
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GOODREADS_LIVE") != "1",
@@ -32,6 +32,20 @@ _NO_ROUTE_WHILE_BLOCKED = pytest.mark.xfail(
     strict=False,
     reason="GraphQL is challenged and this case has no page route: "
     "https://github.com/Danathar/goodreads-mcp/issues/499",
+)
+
+# #548: Goodreads also answers some Rails pages with the WAF challenge, and the
+# challenge is intermittent. The owner approved marking these three page-route
+# tests as expected failures (option A):
+# https://github.com/Danathar/goodreads-mcp/issues/548
+# Not strict: they run and assert as usual whenever the page answers. `raises`
+# keeps every other failure (a parse or markup change) real. Adding a test here
+# needs an owner decision.
+_PAGE_CHALLENGED = pytest.mark.xfail(
+    raises=WAFChallenge,
+    strict=False,
+    reason="Goodreads challenges this page with the WAF intermittently: "
+    "https://github.com/Danathar/goodreads-mcp/issues/548",
 )
 
 
@@ -205,6 +219,7 @@ def test_similar_page_lists_similar_books_live():
     )
 
 
+@_PAGE_CHALLENGED
 def test_author_books_live():
     res = server.author_books("2767052", limit=5)  # Suzanne Collins
     assert res["author"] == "Suzanne Collins"
@@ -269,6 +284,7 @@ def test_series_books_standalone_returns_note_live():
     assert res["books"] == []
 
 
+@_PAGE_CHALLENGED
 def test_get_editions_live():
     res = server.get_editions("2767052", limit=5)
     assert res["total_editions"] and res["total_editions"] > 1
@@ -472,7 +488,12 @@ def test_a_ping_is_answered_while_a_tool_call_is_in_flight_live():
     )
 
 
-@_FEED_GONE
+@pytest.mark.xfail(
+    raises=(server.ShelfFeedUnavailable, WAFChallenge),
+    strict=False,
+    reason="the profile page is challenged intermittently (#548) and the shelf "
+    "RSS feed answers 404 since Oct 2026 (#421)",
+)
 def test_list_shelves_live():
     """#91: the only HTML scrape, and the one this suite never covered. The
     review-list page went behind a login and the tool returned [] for
