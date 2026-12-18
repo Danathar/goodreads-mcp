@@ -9,6 +9,7 @@ GOODREADS_LIVE=1 so the default test run stays offline and deterministic.
 
 from __future__ import annotations
 
+import functools
 import os
 
 import pytest
@@ -36,13 +37,38 @@ _NO_ROUTE_WHILE_BLOCKED = pytest.mark.xfail(
 
 # #548: Goodreads also answers some Rails pages with the WAF challenge, and the
 # challenge is intermittent. The owner approved marking these three page-route
-# tests as expected failures (option A):
+# tests as expected failures on `WAFChallenge` alone (option A):
 # https://github.com/Danathar/goodreads-mcp/issues/548
-# Not strict: they run and assert as usual whenever the page answers. `raises`
-# keeps every other failure (a parse or markup change) real. Adding a test here
-# needs an owner decision.
+# Not strict: they run and assert as usual whenever the page answers. Adding a
+# test here needs an owner decision.
+#
+# `GraphQLBlocked` subclasses `WAFChallenge`, and pytest matches `raises` with
+# isinstance, so `raises=WAFChallenge` would also pass off a GraphQL block as
+# expected: a page route that stopped catching the block (#499) would read as
+# an xfail. `_page_challenged` turns a page challenge into `PageChallenged`,
+# which is not a `WAFChallenge`, and lets `GraphQLBlocked` through untouched,
+# so only `PageChallenged` is expected and every other failure stays real.
+
+
+class PageChallenged(Exception):
+    """A `WAFChallenge` from a page request, never a `GraphQLBlocked`."""
+
+
+def _page_challenged(test):
+    @functools.wraps(test)
+    def run():
+        try:
+            test()
+        except GraphQLBlocked:
+            raise
+        except WAFChallenge as e:
+            raise PageChallenged(str(e)) from e
+
+    return run
+
+
 _PAGE_CHALLENGED = pytest.mark.xfail(
-    raises=WAFChallenge,
+    raises=PageChallenged,
     strict=False,
     reason="Goodreads challenges this page with the WAF intermittently: "
     "https://github.com/Danathar/goodreads-mcp/issues/548",
@@ -220,6 +246,7 @@ def test_similar_page_lists_similar_books_live():
 
 
 @_PAGE_CHALLENGED
+@_page_challenged
 def test_author_books_live():
     res = server.author_books("2767052", limit=5)  # Suzanne Collins
     assert res["author"] == "Suzanne Collins"
@@ -285,6 +312,7 @@ def test_series_books_standalone_returns_note_live():
 
 
 @_PAGE_CHALLENGED
+@_page_challenged
 def test_get_editions_live():
     res = server.get_editions("2767052", limit=5)
     assert res["total_editions"] and res["total_editions"] > 1
@@ -489,11 +517,12 @@ def test_a_ping_is_answered_while_a_tool_call_is_in_flight_live():
 
 
 @pytest.mark.xfail(
-    raises=(server.ShelfFeedUnavailable, WAFChallenge),
+    raises=(server.ShelfFeedUnavailable, PageChallenged),
     strict=False,
     reason="the profile page is challenged intermittently (#548) and the shelf "
     "RSS feed answers 404 since Oct 2026 (#421)",
 )
+@_page_challenged
 def test_list_shelves_live():
     """#91: the only HTML scrape, and the one this suite never covered. The
     review-list page went behind a login and the tool returned [] for

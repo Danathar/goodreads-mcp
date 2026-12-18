@@ -28,9 +28,11 @@ _APPROVED = {
     "test_popular_books_month_paginates_live",
 }
 
-# The page-route tests the owner approved to count `WAFChallenge` as an expected
-# failure, because Goodreads challenges those pages intermittently (#548):
-# https://github.com/Danathar/goodreads-mcp/issues/548
+# The page-route tests the owner approved to count `WAFChallenge` alone as an
+# expected failure, because Goodreads challenges those pages intermittently
+# (#548): https://github.com/Danathar/goodreads-mcp/issues/548
+# They expect `PageChallenged`, which their wrapper raises for a page challenge
+# but never for `GraphQLBlocked`, a `WAFChallenge` subclass.
 _APPROVED_WAF = {
     "test_author_books_live",
     "test_get_editions_live",
@@ -50,14 +52,52 @@ def test_only_the_approved_live_tests_accept_the_graphql_block():
             # No xfail may be wider than named errors (#421, #499, #548).
             raises = mark.kwargs["raises"]
             errors = set(raises) if isinstance(raises, tuple) else {raises}
-            assert errors <= {GraphQLBlocked, server.ShelfFeedUnavailable, WAFChallenge}
+            assert errors <= {
+                GraphQLBlocked,
+                server.ShelfFeedUnavailable,
+                live.PageChallenged,
+            }, name
             assert mark.kwargs["strict"] is False
-            if GraphQLBlocked in errors:
+            # pytest matches `raises` with isinstance: list every test whose
+            # xfail would excuse a GraphQL block, not only those naming it.
+            if any(issubclass(GraphQLBlocked, error) for error in errors):
                 marked.add(name)
-            if WAFChallenge in errors:
+            if live.PageChallenged in errors:
                 waf_marked.add(name)
     assert marked == _APPROVED
     assert waf_marked == _APPROVED_WAF
+
+
+@pytest.mark.parametrize("name", sorted(_APPROVED_WAF))
+def test_a_page_challenge_is_expected_but_a_graphql_block_is_not(monkeypatch, name):
+    """#548 excuses a page challenge only. A GraphQL block from a page-route
+    test means its fallback (#499) broke, so it must fail the test, not xfail."""
+    test = getattr(live, name)
+
+    def raise_(error: Exception) -> None:
+        monkeypatch.setattr(live, "server", _Raising(error))
+        test()
+
+    with pytest.raises(live.PageChallenged) as caught:
+        raise_(WAFChallenge("challenged"))
+    assert type(caught.value.__cause__) is WAFChallenge
+    with pytest.raises(GraphQLBlocked):
+        raise_(GraphQLBlocked("blocked"))
+    with pytest.raises(ValueError):
+        raise_(ValueError("parse"))
+
+
+class _Raising:
+    """A stand-in for `server` whose every tool raises `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def __getattr__(self, attr: str) -> Any:
+        def tool(*args: Any, **kwargs: Any) -> Any:
+            raise self._error
+
+        return tool
 
 
 def _reviews(count: int, **extra: Any) -> dict[str, Any]:
