@@ -1126,6 +1126,74 @@ _DENIED = [
     ("export PYTHONPATH=/tmp; py.test -q", "export-family"),
     ("cd /tmp && py.test -q", "may move the shell out"),
     ("echo $(id) && py.test -q", "command substitution"),
+    # A redirection written after a group, or after a call of a function whose
+    # body runs a guarded command, reads or writes the file for that command
+    # (the shared corpus rows `grouped-redirect-*`, `function-call-redirect-*`
+    # and `eval-*`). Claude Code asks first about a group in the default mode,
+    # but bypass and auto modes ask for nothing.
+    ("{ git diff HEAD; } >.env", "is written after a group"),
+    ("( git diff HEAD ) >.env", "is written after a group"),
+    ("( git diff HEAD )>.env", "is written after a group"),
+    ("{ git diff HEAD; } >>notes.txt", "is written after a group"),
+    ("{ git diff HEAD; } 2>err.txt", "is written after a group"),
+    ("{ git log --stdin; } <.env", "is written after a group"),
+    ("( git log --stdin ) <.env", "is written after a group"),
+    ("if true; then git diff HEAD; fi >.env", "is written after a group"),
+    ("if true; then git log --stdin; fi <.env", "is written after a group"),
+    ("for i in 1; do git diff HEAD; done >.env", "is written after a group"),
+    ("while true; do git log -1; done >out", "is written after a group"),
+    ("case x in x) git diff HEAD;; esac >.env", "is written after a group"),
+    ("{ { git log -1; }; } >out", "is written after a group"),
+    ("coproc { git diff HEAD; } >.env", "is written after a group"),
+    ("coproc NAME { git diff HEAD; } >.env", "is written after a group"),
+    ("coproc { git log --stdin; } <.env", "is written after a group"),
+    ("{ eval git diff HEAD; } >.env", "is written after a group"),
+    ("eval 'git diff HEAD' >.env", "is written after a group"),
+    ("f() { git diff HEAD; }; f >.env", "is written after a call of `f`"),
+    ("f() { git diff HEAD; }; >.env f", "is written after a call of `f`"),
+    ("function f { git diff HEAD; }; f >.env", "is written after a call of `f`"),
+    ("f() { g; }; g() { git diff HEAD; }; f >.env", "is written after a call of `f`"),
+    ("f() if true; then git diff HEAD; fi; f >.env", "is written after a call of `f`"),
+    ("f() { git log --stdin; }; f <.env", "is written after a call of `f`"),
+    ("function f while true; do git log --stdin; done; f <.env", "is written after a call of `f`"),
+    ("f() { git diff HEAD; }; eval 'f >.env'", "is written after a call of `f`"),
+    ("f() { git diff HEAD; }; eval f >.env", "is written after a group"),
+    ("eval 'f() { git diff HEAD; }'; f >.env", "is written after a call of `f`"),
+    ("eval 'f() { git log --stdin; }'; f <.env", "is written after a call of `f`"),
+    ("eval 'f() { git diff HEAD; }'; eval f >.env", "is written after a group"),
+    (
+        "eval 'f1() { git diff HEAD; }; f2() { f1; }; f3() { f2; }'; f3 >.env",
+        "is written after a call of `f3`",
+    ),
+    # `exec` with no command redirects the shell, and every later command
+    # inherits the file, a child shell included.
+    ("exec <.env; git log --stdin", "redirected the shell itself"),
+    ("exec 3<.env; git log --stdin <&3", "redirected the shell itself"),
+    ("exec 0<.env; git log --stdin", "redirected the shell itself"),
+    ("{ exec <.env; git log --stdin; }", "redirected the shell itself"),
+    ("eval 'exec <.env'; git log --stdin", "redirected the shell itself"),
+    ("trap 'exec <.env' DEBUG; git log --stdin", "redirected the shell itself"),
+    ("exec <.env; bash -c 'git log --stdin'", "redirected the shell itself"),
+    ("exec >out; git log -1", "redirected the shell itself"),
+    # `-c` and `--config-env` keys that name a program or a file (#462 refused
+    # only `safe.*`): `diff.external` is the config spelling of
+    # GIT_EXTERNAL_DIFF, and `core.fsmonitor` runs before the compare.
+    ("git -c diff.external=/tmp/evil diff", "sets `diff.external`"),
+    ("git -c DIFF.EXTERNAL=/tmp/evil diff", "sets `diff.external`"),
+    ("git -c core.fsmonitor=/tmp/evil diff", "sets `core.fsmonitor`"),
+    ("git -c core.fsmonitor=/tmp/evil status", "sets `core.fsmonitor`"),
+    ("git --config-env=core.fsmonitor=V diff", "sets `core.fsmonitor`"),
+    ("git --config-env core.pager=V log -1", "sets `core.pager`"),
+    ("git -c include.path=.env log -1", "sets `include.path`"),
+    ("git -c diff.x.textconv=/tmp/evil log -p", "sets `diff.x.textconv`"),
+    ("git -c user.name=x -c core.fsmonitor=/tmp/evil status", "sets `core.fsmonitor`"),
+    # `function NAME { ...; }` opens its body like `NAME() { ...; }` does.
+    ("function f { HOME=/tmp; }; f; git log -p", "is assigned or unset earlier"),
+    ("function f { local HOME=/tmp; git log -p; }; f", "is assigned or unset earlier"),
+    ("function f { export GIT_CONFIG_COUNT=0; }; f; git log -p", "export-family"),
+    ("function f { cd /tmp; }; f; git diff -- x .env", "may move the shell out"),
+    ("function f { cd /tmp; git diff -- x .env; }; f", "may move the shell out"),
+    ("function f { pushd /tmp; }; f; git diff -- x .env", "may move the shell out"),
 ]
 
 # Ordinary invocations the guard must not touch. The first line is the exact
@@ -1486,6 +1554,35 @@ _PERMITTED = [
     "git -C tests log -1",
     "git -C tests diff -- ../README.md",
     "git -C . status",
+    # A redirection onto /dev/null or a copy of a descriptor after a group or a
+    # function call changes nothing, a group that runs no guarded command may
+    # be redirected anywhere, and a group that only reads stdin is read by a
+    # command that does not (the shared corpus rows `allow-function-call-*`,
+    # `allow-eval-*`, `allow-grouped-*`, `allow-coproc` and
+    # `allow-exec-redirect-dev-null`).
+    "{ git log -1; } 2>&1",
+    "{ git log -1; } >/dev/null",
+    "( git log -1 ) </dev/null",
+    "{ echo hi; } >out.txt; git log -1",
+    "f() { echo hi; }; f >out; git diff HEAD",
+    "f() if true; then echo hi; fi; f >out; git diff HEAD",
+    "f() { git diff HEAD; }; f",
+    "f() { git diff HEAD; }; f 2>&1",
+    "f() { git log --stdin; }; f </dev/null",
+    "eval git diff HEAD 2>&1",
+    "eval echo hi >out; git diff HEAD",
+    "eval 'f() { git diff HEAD; }'; f 2>&1",
+    "coproc git log -1",
+    "coproc { git log -1; } 2>&1",
+    "for f in a b; do echo $f; done >out; git log -1",
+    "case x in x) echo a;; esac >out; git status",
+    "exec </dev/null; git log --stdin",
+    "exec 2>&1; git log -1",
+    "exec <README.md; git log -1",
+    "trap 'rm -f x' EXIT; git log -1",
+    # `-c` keys that change how git prints and name no program or file.
+    "git -c core.quotepath=false diff HEAD",
+    "git -c user.name=x log -1",
 ]
 
 
@@ -2184,7 +2281,8 @@ _UNREACHABLE: tuple[tuple[str, str, str], ...] = (
         _OPTIONS,
         "git -c diff.external=/tmp/prog diff HEAD",
         "the config spelling of GIT_EXTERNAL_DIFF, and it does reach git -- "
-        "but a git global option stands before the subcommand, so the string "
+        "the guard refuses it too (`_check_git_config_keys`), but a git global "
+        "option stands before the subcommand, so the string "
         "begins `git -c` and matches no row. `--exec-path` and `--config-env` "
         "are the same shape. A `-c` written *after* the subcommand is git's "
         "combined-diff flag and takes no value",
@@ -2421,6 +2519,42 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
         'if h[:1] in (["source"], ["."]):',
         "if False:",
         "source <(echo HOME=/tmp); git log -1",
+    ),
+    (
+        "a `-c` or `--config-env` key outside the display sections",
+        "        _check_git_config_keys(words[1:start])",
+        "        pass",
+        "git -c diff.external=/tmp/evil diff",
+    ),
+    (
+        "a redirection written after a group or a function call",
+        "        _check_redirected_groups(tokens)",
+        "        pass",
+        "{ git diff HEAD; } >.env",
+    ),
+    (
+        "an `eval` string read in place before the redirections are looked for",
+        "            atoms[i:j] = inner",
+        "            i = j",
+        "eval 'f() { git diff HEAD; }'; f >.env",
+    ),
+    (
+        "an `exec` with no command that redirects the shell",
+        "for operator, _ in _exec_redirections(words) + _trap_redirections(words):",
+        "for operator, _ in _exec_redirections(words):",
+        "trap 'exec >out' EXIT; git log -1",
+    ),
+    (
+        "the same `exec`, written on its own",
+        "for operator, _ in _exec_redirections(words) + _trap_redirections(words):",
+        "for operator, _ in []:",
+        "exec >out; git log -1",
+    ),
+    (
+        "`function NAME` read as the words in front of a body",
+        'if words[:1] == ["function"] and len(words) > 2:',
+        "if False:",
+        "function f { cd /tmp; }; f; git diff -- x .env",
     ),
 )
 

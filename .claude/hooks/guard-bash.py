@@ -96,7 +96,7 @@ Seven ways that used to come apart, all of them a bypass:
   truncating `out`. The guard now also scans the command word as typed for
   this spelling (`_backslash_wrapper`, #128).
 
-Four shapes of the corpus are decided as *not reachable* rather than refused,
+Three shapes of the corpus are decided as *not reachable* rather than refused,
 so a later pass does not work them out again. Each rests on the allow list,
 not on a guess about what is dangerous:
 
@@ -116,8 +116,12 @@ not on a guess about what is dangerous:
   or `--config-env safe.*` sets the key at command scope, which wins over
   the settings env. `-C` with a directory outside the checkout is refused
   too, since its operands then name files there, and the subcommand behind
-  any global option is checked as if it stood first (#470). The other global
-  options stay unreachable in this sense.
+  any global option is checked as if it stood first (#470). A `-c` or
+  `--config-env` key outside a short list of display keys is refused on a
+  guarded verb as well (`_check_git_config_keys`): `-c diff.external=prog` and
+  `-c core.fsmonitor=prog` name a program git runs, and a list of the keys
+  that do cannot be complete. The other global options stay unreachable in
+  this sense.
 * A brace-expanded command name, `{,git} diff`. bash drops the empty
   alternative as an unquoted null word, so this really does run git (checked
   against bash 5.3); the string begins `{,git}` and matches no row.
@@ -125,13 +129,18 @@ not on a guess about what is dangerous:
   `Bash(pytest *)` wants a string beginning `pytest ` -- so it prompts on its
   own account; it is read here because a guard that recognised one spelling of
   an interpreter and not another would be deciding by accident.
-* A redirection written after a subshell or a brace group,
-  `(git diff HEAD) >README.md` or `{ git log --stdin; } <.env` (#144). bash
-  applies it to the verb inside, but the guard charges it to no verb, because
-  `(`, `)` and the `;` before `}` end the simple command it belongs to. Claude
-  Code asks before it runs any command that contains a subshell or a brace
-  group, whatever the allow rows say (checked on 2.1.273 and 2.1.280). No row
-  here names one, and `tests/test_agent_permissions.py` fails if one is added.
+
+A redirection written after a subshell, a brace group, an `if`, `for`,
+`while` or `case`, a `coproc`, or a call of a function whose body runs a
+guarded command (`{ git diff HEAD; } >.env`, `f >.env`) is refused
+(`_check_redirected_groups`): bash applies it to the guarded command inside,
+though it stands outside every simple command read above. Claude Code asks
+before it runs a subshell or a brace group in the default mode, but bypass and
+auto modes ask for nothing. An `eval` string is read in place, and an `exec`
+with no command or a `trap` action that runs one redirects the shell for
+every later command (`exec <.env; git log --stdin`). A redirection onto
+/dev/null or a copy of a descriptor (`2>&1`) is left alone, and so is one that
+only reads, unless the group names `stdin`.
 
 Nothing here reasons across Bash tool calls. A call does not inherit the
 previous call's environment (verified on Claude Code 2.1.267: `export X=1` in
@@ -1488,6 +1497,52 @@ _GIT_GLOBAL_VALUE_NEXT = frozenset(
 )
 
 
+# The sections of `-c` and `--config-env` a guarded git command may be given,
+# and the single keys beside them. Git reads a program, a file's text or a
+# further config file out of far more keys than a list of the dangerous ones
+# can name (`diff.external`, `core.fsmonitor`, `core.pager`,
+# `diff.<driver>.textconv`, `filter.<name>.clean`, `include.path`, ...), so
+# the ones that are allowed are the ones named here and the rest are refused.
+_GIT_SAFE_CONFIG_SECTIONS = frozenset({"color", "column", "branch", "user", "i18n"})
+_GIT_SAFE_CONFIG_KEYS = frozenset(
+    {"core.quotepath", "core.abbrev", "diff.renames", "diff.algorithm", "diff.context"}
+)
+
+
+def _check_git_config_keys(options: list[str]) -> None:
+    """Refuse a `-c` or `--config-env` key that can name a program or a file.
+
+    `options` are the words between `git` and a guarded subcommand.
+    `git -c diff.external=/tmp/evil diff` runs /tmp/evil once per changed file
+    and `git -c core.fsmonitor=/tmp/evil status` runs it before the compare:
+    the config spelling of `GIT_EXTERNAL_DIFF`, set at command scope. Git reads
+    section and key names in any case, so the key is lowered. A key with no
+    name at all (`git -c`) is git's own usage error and is left alone.
+    """
+    i = 0
+    while i < len(options):
+        _spend()
+        word = options[i]
+        option, eq, value = word.partition("=")
+        if option in ("-c", "--config-env"):
+            key = value if eq else next(iter(options[i + 1 :]), "")
+            name = key.partition("=")[0].lower()
+            if name and name not in _GIT_SAFE_CONFIG_KEYS and not (
+                "." in name and name.partition(".")[0] in _GIT_SAFE_CONFIG_SECTIONS
+            ):
+                raise Denied(
+                    f"`git {option} {key}` sets `{name}` for this one command, "
+                    "and git reads a program or a file out of most keys: "
+                    "`git -c diff.external=/tmp/evil diff` runs /tmp/evil once "
+                    "per changed file and `git -c core.fsmonitor=/tmp/evil "
+                    "status` runs it before it compares the work tree. Only "
+                    f"the {', '.join(sorted(_GIT_SAFE_CONFIG_SECTIONS))} "
+                    "sections and a few display keys are allowed. Run git "
+                    "without it"
+                )
+        i += 2 if word in _GIT_GLOBAL_VALUE_NEXT else 1
+
+
 def _check_git_globals(
     words: list[str], env: list[str], cwd: Path, made: bool
 ) -> tuple[int, Path]:
@@ -1575,6 +1630,362 @@ def _check_git_globals(
                 )
         i += 2 if word in _GIT_GLOBAL_VALUE_NEXT else 1
     return len(words), here
+
+
+# ------------------------------------------- redirections written after a group
+
+# One shell operator at a time. The lexer joins a run of operator characters
+# into one token (`)>`, `;;`, `<(`), so the scan below splits it again.
+_ATOM_RE = re.compile(
+    r"<\(|>\(|;;&|;;|;&|&&|\|\||\|&|&>>|&>|<<<|<<-|<<|<>|>>|>&|<&|>\||[;&|<>()\n]"
+)
+_SEPARATORS = frozenset({";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "\n"})
+_ARM_ENDS = frozenset({";;", ";&", ";;&"})
+_PROCESS_OPEN = frozenset({"<(", ">("})
+# The reserved word that closes each compound command a keyword opens, and the
+# kind of frame it opens. `for`, `select` and `case` start with a word list,
+# not a command.
+_COMPOUND_OPENERS = {
+    "if": "if",
+    "while": "loop",
+    "until": "loop",
+    "for": "loop",
+    "select": "loop",
+    "case": "case",
+}
+_COMPOUND_CLOSERS = {"fi": "if", "done": "loop", "esac": "case"}
+# Reserved words and prefixes after which a command starts.
+_COMMAND_STARTERS = frozenset({"then", "else", "elif", "do", "!", "time"})
+# The most `eval` strings read as commands of their own in one string.
+_MAX_EVAL_READS = 32
+# What a redirection onto it changes nothing about.
+_HARMLESS_TARGET = "/dev/null"
+# Input operators. A guarded command reads its standard input only with
+# `git log --stdin`, so an input redirection is looked for only next to that.
+_INPUT_OPERATORS = frozenset({"<", "<<", "<<-", "<<<", "<&"})
+
+
+def _atoms(tokens: list[str]) -> list[str]:
+    """The tokens with each run of operator characters split into operators."""
+    atoms: list[str] = []
+    for token in tokens:
+        if _is_operator(token):
+            atoms.extend(_ATOM_RE.findall(token))
+        else:
+            atoms.append(token)
+    return atoms
+
+
+def _is_file_redirection(atom: str) -> bool:
+    return _is_operator(atom) and atom not in _PROCESS_OPEN and ("<" in atom or ">" in atom)
+
+
+def _redirect_at(atoms: list[str], i: int) -> tuple[str, str, int]:
+    """The operator at `i`, its operand ("" when none) and the index after both."""
+    operand = atoms[i + 1] if i + 1 < len(atoms) and not _is_operator(atoms[i + 1]) else ""
+    return atoms[i], operand, i + (2 if operand else 1)
+
+
+def _is_descriptor_copy(operator: str, operand: str) -> bool:
+    """`2>&1` and `>&-` name no path."""
+    return operator in _FD_DUP and (operand.isdigit() or operand == "-")
+
+
+def _file_redirections(words: list[str]) -> list[tuple[str, str]]:
+    """The `(operator, operand)` of each redirection in a simple command's words
+    that names a path, `/dev/null` and a copy of a descriptor left out."""
+    found: list[tuple[str, str]] = []
+    i = 0
+    while i < len(words):
+        if _is_operator(words[i]):
+            operator, operand, i = _redirect_at(words, i)
+            if not _is_descriptor_copy(operator, operand) and operand != _HARMLESS_TARGET:
+                found.append((operator, operand))
+        else:
+            i += 1
+    return found
+
+
+def _redirect_reaches(redirections: list[tuple[str, str]], text: str) -> bool:
+    """Whether these redirections change what a guarded command in `text` does:
+    any that writes does, and one that only reads does when `text` names `stdin`."""
+    return any(
+        operator not in _INPUT_OPERATORS or "stdin" in text for operator, _ in redirections
+    )
+
+
+def _redirection_denied(what: str, redirection: tuple[str, str]) -> Denied:
+    operator, operand = redirection
+    return Denied(
+        f"`{operator}{operand}` is written after {what} that runs a guarded "
+        "command. bash applies it to that command, so it reads or writes a "
+        "file of the shell's choosing exactly as `git diff HEAD >out` and "
+        "`git log --stdin <.env` do, but it is not written next to the verb, "
+        "where the guard charges it. Claude Code asks first about a subshell "
+        "or a brace group in the default mode, but bypass and auto modes ask "
+        "for nothing, so it is refused here. Run the command without it"
+    )
+
+
+def _check_redirected_groups(tokens: list[str]) -> None:
+    """Refuse a redirection written after a group or a function call that runs
+    a guarded command: `{ git diff HEAD; } >.env`, `( git log --stdin ) <.env`,
+    `if true; then git diff HEAD; fi >.env`, `for ...; done >.env`,
+    `case ... esac >.env`, `coproc { ...; } >.env`, and `f >.env` for a
+    function whose body runs one. bash opens the file for the whole group, so
+    the guarded command inside reads or writes it, but the redirection stands
+    outside every simple command the checks above read.
+
+    An `eval` string is read as the commands it runs, in place, with the
+    redirections written after `eval` put around them as a brace group, so
+    `eval 'f() { git diff HEAD; }'; f >.env` and `eval f >.env` are the same
+    shapes. A function body is read where it is defined, whatever calls it and
+    whenever: a function that names another is followed, a name at a time.
+    A redirection to /dev/null, and one that only copies a descriptor
+    (`2>&1`), changes nothing and is left alone; so is one that only reads,
+    unless the group names `stdin`.
+    """
+    atoms = _atoms(tokens)
+    functions: dict[str, list[tuple[int, int]]] = {}
+    groups: list[tuple[int, int, list[tuple[str, str]]]] = []
+    calls: list[tuple[str, list[tuple[str, str]]]] = []
+    frames: list[list] = []  # [kind, body start, function name or None]
+    evals = 0
+    command = True  # whether the next word starts a command
+    pending: str | None = None  # a function name whose body opens next
+    simple: tuple[str, list[tuple[str, str]]] | None = None
+    leading: list[tuple[str, str]] = []
+
+    def finish() -> None:
+        nonlocal simple, leading
+        if simple is not None:
+            calls.append(simple)
+        simple, leading = None, []
+
+    open_kinds: dict[str, int] = {}  # how many frames of each kind are open
+
+    def push(kind: str, start: int) -> None:
+        nonlocal pending
+        frames.append([kind, start, pending])
+        open_kinds[kind] = open_kinds.get(kind, 0) + 1
+        pending = None
+
+    def close(kinds: tuple[str, ...], end: int) -> None:
+        if not any(open_kinds.get(kind) for kind in kinds):
+            return
+        depth = len(frames) - 1
+        while frames[depth][0] not in kinds:
+            depth -= 1
+        kind, start, name = frames[depth]
+        for gone in frames[depth:]:
+            open_kinds[gone[0]] -= 1
+        del frames[depth:]
+        if kind == "process":
+            return
+        if name is not None:
+            functions.setdefault(name, []).append((start, end))
+        after, reds = end + 1, []
+        while after < len(atoms):
+            if atoms[after].isdigit() and after + 1 < len(atoms) and _is_file_redirection(atoms[after + 1]):
+                after += 1
+            elif _is_file_redirection(atoms[after]):
+                operator, operand, after = _redirect_at(atoms, after)
+                if not _is_descriptor_copy(operator, operand) and operand != _HARMLESS_TARGET:
+                    reds.append((operator, operand))
+            else:
+                break
+        if reds:
+            groups.append((start, end, reds))
+
+    i = 0
+    while i < len(atoms):
+        _spend()
+        atom = atoms[i]
+        if atom in _SEPARATORS:
+            finish()
+            command = not (atom in _ARM_ENDS and frames and frames[-1][0] == "case")
+            pending = None
+            i += 1
+        elif atom == "(":
+            finish()
+            if frames and frames[-1][0] == "case" and not command:
+                i += 1  # the opening parenthesis of a case pattern
+                continue
+            push("paren", i + 1)
+            command = True
+            i += 1
+        elif atom == ")":
+            finish()
+            if frames and frames[-1][0] == "case":
+                command = True  # the end of a case pattern
+            else:
+                close(("paren", "process"), i)
+                command = False
+            i += 1
+        elif atom in _PROCESS_OPEN:
+            finish()
+            push("process", i + 1)
+            command = True
+            i += 1
+        elif _is_file_redirection(atom):
+            operator, operand, i = _redirect_at(atoms, i)
+            if not _is_descriptor_copy(operator, operand) and operand != _HARMLESS_TARGET:
+                (simple[1] if simple is not None else leading).append((operator, operand))
+        elif _is_operator(atom):
+            i += 1
+        elif atom.isdigit() and i + 1 < len(atoms) and _is_file_redirection(atoms[i + 1]):
+            i += 1  # the descriptor number of `2>file`
+        elif frames and frames[-1][0] == "case" and atom == "esac":
+            finish()
+            close(("case",), i)
+            command = False
+            i += 1
+        elif not command:
+            i += 1
+        elif atom == "{":
+            finish()
+            push("brace", i + 1)
+            i += 1
+        elif atom == "}":
+            finish()
+            close(("brace",), i)
+            command = False
+            i += 1
+        elif atom in _COMPOUND_OPENERS:
+            finish()
+            push(_COMPOUND_OPENERS[atom], i + 1)
+            command = atom in ("if", "while", "until")
+            i += 1
+        elif atom in _COMPOUND_CLOSERS:
+            finish()
+            close((_COMPOUND_CLOSERS[atom],), i)
+            command = False
+            i += 1
+        elif atom in _COMMAND_STARTERS:
+            i += 1
+        elif atom == "coproc":
+            # `coproc NAME { ...; }` names the coprocess; `coproc { ...; }` and
+            # `coproc cmd` do not.
+            named = (
+                i + 2 < len(atoms)
+                and not _is_operator(atoms[i + 1])
+                and atoms[i + 1] not in ("{", "}")
+                and atoms[i + 2] in ("{", "(")
+            )
+            i += 2 if named else 1
+        elif atom == "function" and i + 1 < len(atoms) and not _is_operator(atoms[i + 1]):
+            pending = atoms[i + 1]
+            i += 2
+            if atoms[i : i + 2] == ["(", ")"]:
+                i += 2
+        elif atoms[i + 1 : i + 3] == ["(", ")"]:
+            pending = atom  # `NAME() body`
+            i += 3
+        elif atom == "eval":
+            # Read the string as commands of this shell, in place.
+            j, words, redirections = i + 1, [], []
+            while j < len(atoms) and atoms[j] not in _SEPARATORS and atoms[j] not in ("(", ")"):
+                if _is_file_redirection(atoms[j]):
+                    operator, operand, j = _redirect_at(atoms, j)
+                    if not _is_descriptor_copy(operator, operand) and operand != _HARMLESS_TARGET:
+                        redirections += [operator, operand]
+                elif _is_operator(atoms[j]):
+                    j += 1
+                elif atoms[j].isdigit() and j + 1 < len(atoms) and _is_file_redirection(atoms[j + 1]):
+                    j += 1
+                else:
+                    words.append(atoms[j])
+                    j += 1
+            if words[:1] == ["--"]:
+                words = words[1:]
+            try:
+                inner = _atoms(_tokenise(" ".join(words)))
+            except ValueError:
+                inner = None
+            evals += 1
+            if evals > _MAX_EVAL_READS and _names_guarded(" ".join(atoms)):
+                raise Denied(
+                    f"more than {_MAX_EVAL_READS} `eval` strings next to a guarded "
+                    "command, too many to read"
+                )
+            if inner is None or evals > _MAX_EVAL_READS:
+                command = False
+                i = j
+                continue
+            if redirections:
+                inner = ["{", *inner, ";", "}", *redirections]
+            atoms[i:j] = inner
+        else:
+            # An ordinary command; a redirection written on it is read below.
+            simple = (atom, leading)
+            leading = []
+            command = False
+            i += 1
+    finish()
+
+    def text_of(words: list[str]) -> str:
+        """`words` and the words of each function they name, and so on."""
+        seen: set[str] = set()
+        out: list[str] = []
+        pending_words = list(words)
+        while pending_words:
+            _spend()
+            word = pending_words.pop()
+            out.append(word)
+            if word in functions and word not in seen:
+                seen.add(word)
+                for start, end in functions[word]:
+                    pending_words.extend(a for a in atoms[start:end] if not _is_operator(a))
+        return " ".join(out)
+
+    for start, end, reds in groups:
+        text = text_of([a for a in atoms[start:end] if not _is_operator(a)])
+        if _redirect_reaches(reds, text) and _names_guarded(text):
+            raise _redirection_denied("a group", next(r for r in reds if _redirect_reaches([r], text)))
+    for name, reds in calls:
+        if name in functions and reds:
+            text = text_of([name])
+            if _redirect_reaches(reds, text) and _names_guarded(text):
+                raise _redirection_denied(
+                    f"a call of `{name}`, a function", next(r for r in reds if _redirect_reaches([r], text))
+                )
+
+
+# -------------------------------------------- exec and trap, which redirect the shell
+
+
+def _exec_redirections(words: list[str]) -> list[tuple[str, str]]:
+    """What an `exec` with no command to run redirects for the rest of the shell.
+
+    `exec <.env` and `exec 3<.env` change the descriptors every later command
+    inherits, a child shell included: `exec <.env; git log --stdin` prints the
+    first line of .env. `words` are a simple command's, redirections in them.
+    `/dev/null` and a copy of a descriptor are left out.
+    """
+    rest = _command_words(words)
+    if rest[:1] != ["exec"] or not all(
+        word.isdigit() or _DESCRIPTOR_VARIABLE_RE.fullmatch(word) for word in rest[1:]
+    ):
+        return []
+    return _file_redirections(words)
+
+
+def _trap_redirections(words: list[str]) -> list[tuple[str, str]]:
+    """What the action string of a `trap` redirects when it runs `exec`."""
+    rest = _command_words(words)
+    if rest[:1] != ["trap"]:
+        return []
+    operands = [word for word in rest[1:] if word != "--" and not word.startswith("-")]
+    if len(operands) < 2:
+        return []
+    try:
+        inner = _tokenise(operands[0])
+    except ValueError:
+        return []
+    found: list[tuple[str, str]] = []
+    for command in _simple_commands(inner):
+        found += _exec_redirections(command)
+    return found
 
 
 # --------------------------------------------------------------------- driver
@@ -1892,6 +2303,7 @@ def _check_command(
         start, cwd = _check_git_globals(words, env, cwd, made)
         if start >= len(words) or words[start] not in _GIT_VERBS:
             return
+        _check_git_config_keys(words[1:start])
         verb, *args = words[start:]
     else:
         _check_unlisted_program(words, env, redirections, cwd, made)
@@ -2170,6 +2582,10 @@ def _command_words(words: list[str]) -> list[str]:
     """
 
     words, _ = _split_redirections(words)
+    # `function NAME { cmd; }` opens its body with the words in front of it,
+    # as `NAME() { cmd; }` does after the lexer splits at the `()`.
+    if words[:1] == ["function"] and len(words) > 2:
+        words = words[2:]
     i = 0
     while i < len(words) and words[i] in _LEADING_KEYWORDS:
         i += 1
@@ -2726,6 +3142,10 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # `export GIT_EXTERNAL_DIFF=prog; git diff HEAD` is not.
         exported = False
         allexport = False
+        # Set once an `exec` with no command has redirected the shell itself,
+        # for what it writes (`out`) or reads (`read`); see `_exec_redirections`.
+        redirected_out = redirected_read = False
+        _check_redirected_groups(tokens)
         # Set to `source` or `.` once one has run earlier in this string.
         sourced = None
         changed = _arithmetic_anywhere(command, tokens)
@@ -2771,6 +3191,17 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     "while the git command carries no assignment at all. Run "
                     "it without the export"
                 )
+            if (redirected_out or redirected_read) and _GUARDED_WORD_RE.search(" ".join(words)):
+                if redirected_out or "stdin" in " ".join(words):
+                    raise Denied(
+                        "an `exec` earlier in this string (or in the action of "
+                        "a `trap`) redirected the shell itself, and every command "
+                        "bash runs after it inherits the file, a child shell "
+                        "included: `exec <.env; git log --stdin` prints the first "
+                        "line of .env and `exec >out; git log -1` writes out, "
+                        "though the git command carries no redirection. Run the "
+                        "command without the `exec`"
+                    )
             if changed is not None and _GUARDED_WORD_RE.search(" ".join(words)):
                 raise Denied(
                     f"`{changed}` is assigned or unset earlier in this string, "
@@ -2803,6 +3234,11 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             # Read with any `then`, `do`, `{` or `command` in front taken off,
             # so the rules see the builtin or assignment behind it (#470).
             head = _command_words(words)
+            for operator, _ in _exec_redirections(words) + _trap_redirections(words):
+                if operator in _INPUT_OPERATORS:
+                    redirected_read = True
+                else:
+                    redirected_out = True
             if _exports_a_name(head) or (allexport and _is_bare_assignment(head)):
                 exported = True
             if _turns_on_allexport(head):
