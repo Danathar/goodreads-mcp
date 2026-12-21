@@ -2262,7 +2262,9 @@ _UNREACHABLE: tuple[tuple[str, str, str], ...] = (
         "but a git global option stands before the subcommand, so the string "
         "begins `git -c` and matches no row. `--exec-path` and `--config-env` "
         "are the same shape. A `-c` written *after* the subcommand is git's "
-        "combined-diff flag and takes no value",
+        "combined-diff flag and takes no value. The guard refuses this exact "
+        "string too since #556 (pinned as denied above), so the allow list "
+        "is no longer the only thing in front of it",
     ),
 )
 

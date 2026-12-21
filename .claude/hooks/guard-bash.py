@@ -2526,7 +2526,7 @@ def _check_redirected_groups(command: str) -> None:
         before += " " + " ".join(words)
 
 
-def _exec_operands(words):
+def _exec_operands(words: list[str]) -> list[str]:
     """The words of an `exec` after its options.
 
     `exec -c`, `-l`, `-a NAME` (alone or bundled, `-cla NAME`) and `--` only
