@@ -210,12 +210,16 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `|`, `&`, `(`, `)` and newlines, and each part is checked, so
   `git status && git diff /dev/null ./.env` is refused. The export, assignment
   and directory rules also read past a leading `if`, `then`, `else`, `elif`,
-  `while`, `until`, `do`, `{`, `!`, `command` or `builtin`.
+  `while`, `until`, `do`, `{`, `!`, `command` or `builtin`, and past a
+  `function NAME` header, so `function f { cd /tmp; }; f; git diff -- x .env`
+  is refused as the `f() { cd /tmp; }` spelling is.
 - **configuration override**: `.claude/settings.json` sets
   `safe.bareRepository=explicit`, so git does not load the config of a bare
   repository it merely finds in the checkout. Before the subcommand of any git
   command, `-c` or `--config-env` naming a key in the `safe` section, in any
-  letter case, is refused.
+  letter case, is refused. So is one naming a key in any section but `color`,
+  `user` and `branch`, since many keys name a program git runs
+  (`-c diff.external=prog`, `-c core.fsmonitor=prog`).
 - **configuration reach**: a `NAME=value` that stands alone earlier in the
   string, with a name off the safe list, gets a later command that names `git`
   or `pytest` refused (`HOME=planted; git log -p`). So does assigning `HOME`,
@@ -299,7 +303,14 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
 - **redirection**: a shell redirection on a guarded command that reads or
   writes a file is refused, before or after the name (`git diff HEAD >out`,
   `git log --stdin <.env`). Duplicating a file descriptor (`2>&1`) is left
-  alone.
+  alone. A redirection that reaches a guarded command from outside its simple
+  command is refused too, when a guarded command comes before it: one written
+  after a group (`{ git diff HEAD; } >.env`, a subshell, `if`, `for`,
+  `while`, `case`, `coproc`) or on the call of a function defined in the
+  string (`f() { git diff HEAD; }; f >.env`), with the text of an `eval` or
+  `trap` read in place. So is one on an `exec` that runs no command, which
+  redirects the shell itself (`exec <.env; git log --stdin`). There,
+  `/dev/null` is left alone.
 - **shell expansion**: a `$` or a brace in a guarded command is refused, since
   the guard cannot see what the shell makes of it. A command substitution
   (`$(...)` or backticks) anywhere in a string that names `git` or `pytest` is

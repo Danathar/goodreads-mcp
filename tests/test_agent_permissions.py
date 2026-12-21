@@ -1126,6 +1126,29 @@ _DENIED = [
     ("export PYTHONPATH=/tmp; py.test -q", "export-family"),
     ("cd /tmp && py.test -q", "may move the shell out"),
     ("echo $(id) && py.test -q", "command substitution"),
+    # A redirection that reaches a guarded command from outside its simple
+    # command (#556): after a group, on a function call, on an `eval` or
+    # `trap` text, or on an `exec` that runs no command.
+    ("{ git diff HEAD; } >.env", "written after a group"),
+    ("( git log --stdin ) <.env", "written after a group"),
+    ("while true; do git log --stdin; done <.env", "written after a group"),
+    ("f() { eval 'git log --stdin'; }; f <.env", "written after a group"),
+    ("function f { g; }; g() { git diff HEAD; }; f >.env", "written after a group"),
+    ("eval 'f() { git log --stdin; }'; f <.env", "written after a group"),
+    ("f() { git diff HEAD; }; eval 'f; true' >.env", "written after a group"),
+    ("f() { git diff HEAD; }; eval 'true;' 'f >.env'", "written after a group"),
+    ("f() { git diff HEAD; }; eval -- 'f >.env'", "written after a group"),
+    ("exec 3<.env; git log --stdin <&3", "runs no command"),
+    ("trap 'exec <.env' DEBUG; git log --stdin", "runs no command"),
+    # `-c` and `--config-env` outside a few sections that name no program.
+    ("git -c diff.external=/tmp/prog diff HEAD", "sets configuration for this command"),
+    ("git -c Core.FSMonitor=/tmp/prog status", "sets configuration for this command"),
+    ("git --config-env=core.pager=V log -1", "sets configuration for this command"),
+    ("git --config-env include.path=V log -1", "sets configuration for this command"),
+    # A `function NAME` header no longer hides what its body sets.
+    ("function f { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
+    ("function f() { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
+    ("function f { cd /tmp; }; f; git diff -- x .env", "may move the shell out"),
 ]
 
 # Ordinary invocations the guard must not touch. The first line is the exact
@@ -1390,7 +1413,7 @@ _PERMITTED = [
     # a guarded command inside a compound command, and a `-C` or `cd` that
     # stays inside the checkout change nothing git loads (#470).
     "read -r line < README.md; git log -1",
-    "while read -r line; do git log -1; done < README.md",
+    "while read -r line; do git log -1; done < /dev/null",
     "IFS= read -r line < README.md; git status",
     # The commands inside a process substitution are not operands of the
     # builtin that reads it: `$y` there is a value, not a name assigned.
@@ -1486,6 +1509,20 @@ _PERMITTED = [
     "git -C tests log -1",
     "git -C tests diff -- ../README.md",
     "git -C . status",
+    # A group, a function call, an `eval` or an `exec` whose redirection
+    # names no file, or whose commands name nothing guarded (#556).
+    "{ git log -1; } 2>&1",
+    "{ echo hi; } >out.txt; git log -1",
+    "f() { echo hi; }; f >out; git diff HEAD",
+    "f() { git log --stdin; }; f </dev/null",
+    "eval 'f() { git diff HEAD; }'; f 2>&1",
+    "exec </dev/null; git log --stdin",
+    "cat <(git log -1) >/dev/null",
+    "git log -1; echo >out",
+    "git log -1; exec echo hi >out",
+    "git log -1; echo 'g()'; g >out",
+    "exec 3<README.md; cat <&3",
+    "git -c user.name=x log -1",
 ]
 
 
@@ -2352,8 +2389,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "reserved words and prefixes taken off before the first word is read",
-        "while i < len(words) and words[i] in _LEADING_KEYWORDS:",
-        "while False:",
+        "if words[i] not in _LEADING_KEYWORDS:",
+        "if True:",
         "if true; then HOME=planted; git log -1; fi",
     ),
     (
@@ -2627,9 +2664,10 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group():
 
     `(git diff HEAD) >README.md` and `{ git log --stdin; } <.env` write and
     read the same files as the denied `git diff HEAD >README.md` and
-    `git log --stdin <.env`, but the redirection stands outside the verb, and
-    the guard does not charge it to the verb (#144). It does not need to while
-    nothing here reaches those strings: Claude Code asks before it runs any
+    `git log --stdin <.env`, but the redirection stands outside the verb. The
+    guard did not charge it to the verb (#144); it does now when the group
+    names a guarded command (#556), and this check stays as a second line:
+    nothing here reaches those strings, since Claude Code asks before it runs any
     command that contains a subshell or a brace group, whatever the allow rows
     say about the command inside ("Contains subshell", "Contains
     compound_statement"). Checked on 2.1.273 and 2.1.280 with
@@ -2651,9 +2689,9 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group():
     ]
     assert reaching == [], (
         f"{reaching} can let a command that contains a subshell, a brace group or "
-        "an if/for/while compound run with no prompt, and the guard does not charge "
-        "a redirection written after the group to the command inside it. Teach the "
-        "guard that before adding the row."
+        "an if/for/while compound run with no prompt, and the guard reads a "
+        "redirection written after the group only for the guarded commands it "
+        "names. Check the guard covers the row before adding it."
     )
 
 

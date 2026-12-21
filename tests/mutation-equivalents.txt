@@ -171,3 +171,9 @@ line: 2661
 was: if not outermost:
 now: if False:
 why: a nested decision (a shell string a program runs) would read both ways itself instead of inheriting the outer reading; the outer command's segments are already split before it runs, and no probe (plain-only refusals, `$` rules on main's segments) changes a verdict, so only the time it takes differs
+
+file: .claude/hooks/guard-bash.py
+line: 2203
+was: i += 2
+now: i += 3
+why: the word after `function NAME` is a compound command, whose first word is a reserved word stepped over anyway, or a `(` that ends the simple command
