@@ -2400,6 +2400,7 @@ def _group_tokens(text: str) -> list[str]:
     out: list[str] = []
     i = 0
     while i < len(tokens):
+        _spend()
         word = tokens[i]
         i += 1
         if word not in ("eval", "trap"):
