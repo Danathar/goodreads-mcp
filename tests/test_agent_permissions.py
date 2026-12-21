@@ -1149,6 +1149,9 @@ _DENIED = [
     ("function f { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
     ("function f() { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
     ("function f { cd /tmp; }; f; git diff -- x .env", "may move the shell out"),
+    # The word after the name can be `for` or `select`, which `_assigned_by_builtin`
+    # reads as a command's first word, so the header skips exactly name + one word.
+    ("function f for HOME in /tmp; do git log -1; done; f", "assigned or unset earlier"),
 ]
 
 # Ordinary invocations the guard must not touch. The first line is the exact
