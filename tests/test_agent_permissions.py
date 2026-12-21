@@ -1140,6 +1140,10 @@ _DENIED = [
     ("f() { git diff HEAD; }; eval -- 'f >.env'", "written after a group"),
     ("exec 3<.env; git log --stdin <&3", "runs no command"),
     ("trap 'exec <.env' DEBUG; git log --stdin", "runs no command"),
+    # The call is read by its first word, and an `exec` whose only words are
+    # `{NAME}` descriptors runs no command either.
+    ("f() { git diff HEAD; }; f x >.env", "written after a group"),
+    ("exec {fd}<.env; git log --stdin", "runs no command"),
     # `-c` and `--config-env` outside a few sections that name no program.
     ("git -c diff.external=/tmp/prog diff HEAD", "sets configuration for this command"),
     ("git -c Core.FSMonitor=/tmp/prog status", "sets configuration for this command"),
@@ -1525,6 +1529,12 @@ _PERMITTED = [
     "git log -1; exec echo hi >out",
     "git log -1; echo 'g()'; g >out",
     "exec 3<README.md; cat <&3",
+    # A closer as a later word is an operand, an `exec` with a command after
+    # it runs that command, and an `eval` text that does not tokenise is left
+    # as it was.
+    "git log -1; echo done >out",
+    "git log -1; exec date >out",
+    "git log -1; eval \"echo 'x\" >out",
     "git -c user.name=x log -1",
 ]
 
@@ -1877,6 +1887,16 @@ def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
     monkeypatch.setattr(guard, "_decide_extglob", lambda c, d: calls.append(c) or real(c, d))
     assert guard.decide("git status --short", _ROOT) is None
     assert calls == ["git status --short"]
+
+
+def test_a_command_with_no_redirection_skips_the_group_reading(guard, monkeypatch):
+    # Every refusal of `_check_redirected_groups` needs a `<` or a `>`, and a
+    # string with neither is not tokenised a second time (#410, #556).
+    calls = []
+    real = guard._group_tokens
+    monkeypatch.setattr(guard, "_group_tokens", lambda t: calls.append(t) or real(t))
+    assert guard.decide("git log -1", _ROOT) is None
+    assert calls == []
 
 
 @pytest.mark.parametrize(
