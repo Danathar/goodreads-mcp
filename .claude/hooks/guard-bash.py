@@ -2478,7 +2478,8 @@ def _check_redirected_groups(command: str) -> None:
                     "text. Run the guarded command without the redirection"
                 )
         elif head[0] == "exec" and all(
-            _DESCRIPTOR_VARIABLE_RE.fullmatch(word) for word in head[1:]
+            _DESCRIPTOR_VARIABLE_RE.fullmatch(word)
+            for word in _exec_operands(head[1:])
         ):
             raise Denied(
                 f"`exec {written[0]}` runs no command, so it redirects this "
@@ -2488,6 +2489,27 @@ def _check_redirected_groups(command: str) -> None:
                 "without it"
             )
         before += " " + " ".join(words)
+
+
+def _exec_operands(words):
+    """The words of an `exec` after its options.
+
+    `exec -c`, `-l`, `-a NAME` (alone or bundled, `-cla NAME`) and `--` only
+    shape the command `exec` would run, so `exec -- <.env` and
+    `exec -a x <.env` run no command either.
+    """
+    rest = list(words)
+    while rest:
+        word = rest[0]
+        if word == "--":
+            return rest[1:]
+        if len(word) > 1 and word[0] == "-" and all(c in "cla" for c in word[1:]):
+            rest.pop(0)
+            if word.endswith("a") and rest:
+                rest.pop(0)
+            continue
+        break
+    return rest
 
 
 # The characters that open an extglob group when an unquoted `(` touches them.

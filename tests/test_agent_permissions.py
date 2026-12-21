@@ -1144,6 +1144,11 @@ _DENIED = [
     # `{NAME}` descriptors runs no command either.
     ("f() { git diff HEAD; }; f x >.env", "written after a group"),
     ("exec {fd}<.env; git log --stdin", "runs no command"),
+    ("exec -- <.env; git log --stdin", "runs no command"),
+    ("exec -c <.env; git log --stdin", "runs no command"),
+    ("exec -l <.env; git log --stdin", "runs no command"),
+    ("exec -a name <.env; git log --stdin", "runs no command"),
+    ("exec -cl -a name -- <.env; git log --stdin", "runs no command"),
     # `-c` and `--config-env` outside a few sections that name no program.
     ("git -c diff.external=/tmp/prog diff HEAD", "sets configuration for this command"),
     ("git -c Core.FSMonitor=/tmp/prog status", "sets configuration for this command"),
