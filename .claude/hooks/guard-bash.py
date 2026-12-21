@@ -2434,6 +2434,12 @@ def _check_redirected_groups(command: str) -> None:
     What the group holds, or the function's body, is not worked out: every
     word before the redirection counts, the over-refusing reading.
     """
+    # Every refusal below needs a file redirection, and a redirection is
+    # written with a `<` or a `>`. A string with neither is left alone before
+    # it is read a second time: a 330 KB path glob already used most of the
+    # budget in the pass above (#410).
+    if "<" not in command and ">" not in command:
+        return
     if not _names_guarded(command):
         return
     try:
