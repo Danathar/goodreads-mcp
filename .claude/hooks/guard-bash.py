@@ -2482,11 +2482,18 @@ def _check_redirected_groups(command: str) -> None:
         _spend()
         written = _file_redirections(words)
         head = _command_words(words)
-        # `time f >.env` and `time -p f >.env` redirect f.
-        while head[:1] == ["time"]:
-            head = head[1:]
-            while head[:1] and head[0] in ("-p", "--"):
+        # `time f >.env`, `time -p f >.env`, `X=1 f >.env` and
+        # `X=1 time f >.env` redirect f: read past the assignments and `time`
+        # words, in any order. An assignment-only command keeps its head.
+        while True:
+            if head[:1] == ["time"]:
                 head = head[1:]
+                while head[:1] and head[0] in ("-p", "--"):
+                    head = head[1:]
+            elif len(head) > 1 and _ASSIGNMENT_RE.match(head[0]):
+                head = head[1:]
+            else:
+                break
         if not written:
             pass
         elif not head or head[0] in _GROUP_CLOSERS or head[0] in functions:
