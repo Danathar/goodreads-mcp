@@ -1131,6 +1131,10 @@ _DENIED = [
     # `trap` text, or on an `exec` that runs no command.
     ("{ git diff HEAD; } >.env", "written after a group"),
     ("( git log --stdin ) <.env", "written after a group"),
+    ("for i in 1 2; do f <.env; f() { git log --stdin; }; done", "written after a group"),
+    ("while :; do f >.env; f() { git diff HEAD; }; done", "written after a group"),
+    ("f() { git diff HEAD; }; time f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; time -p f >.env", "written after a group"),
     ("while true; do git log --stdin; done <.env", "written after a group"),
     ("f() { eval 'git log --stdin'; }; f <.env", "written after a group"),
     ("function f { g; }; g() { git diff HEAD; }; f >.env", "written after a group"),

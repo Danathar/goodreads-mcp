@@ -2424,6 +2424,9 @@ def _group_tokens(text: str) -> list[str]:
     return out
 
 
+_LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
+
+
 def _check_redirected_groups(command: str) -> None:
     """Refuse a redirection that reaches a guarded command from outside its
     simple command (#556): one written after a group (`}`, `)`, `fi`,
@@ -2459,15 +2462,40 @@ def _check_redirected_groups(command: str) -> None:
             commands.append([])
         else:
             commands[-1].append(token)
+    # A loop body runs again, so a function defined after the call exists on
+    # the next pass: for a command inside a loop, the text up to the
+    # outermost loop's `done` counts as well as the text before it.
+    loop_end: dict[int, int] = {}
+    opened: list[int] = []
+    for index, words in enumerate(commands):
+        _spend()
+        lead = words[1:] if words[:1] in (["do"], ["then"], ["else"], ["{"]) else words
+        if lead[:1] and lead[0] in _LOOP_OPENERS:
+            opened.append(index)
+        elif lead[:1] == ["done"] and opened:
+            start = opened.pop()
+            if not opened:
+                for k in range(start, index + 1):
+                    loop_end[k] = index
     before = ""
-    for words in commands:
+    for index, words in enumerate(commands):
         _spend()
         written = _file_redirections(words)
         head = _command_words(words)
+        # `time f >.env` and `time -p f >.env` redirect f.
+        while head[:1] == ["time"]:
+            head = head[1:]
+            while head[:1] and head[0] in ("-p", "--"):
+                head = head[1:]
         if not written:
             pass
         elif not head or head[0] in _GROUP_CLOSERS or head[0] in functions:
-            if _names_guarded(before):
+            later = (
+                " ".join(" ".join(w) for w in commands[index + 1 : loop_end[index] + 1])
+                if index in loop_end
+                else ""
+            )
+            if _names_guarded(before) or _names_guarded(later):
                 raise Denied(
                     f"`{written[0]}` written after a group, or on the call of "
                     "a function, applies to every command the group or the "
