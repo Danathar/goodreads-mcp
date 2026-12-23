@@ -1161,6 +1161,9 @@ _DENIED = [
     ("f() { git diff HEAD; }; set -- f; \"$@\" >.env", "written after a group"),
     ("f() { git log --stdin; }; g=f; $g <.env", "written after a group"),
     ("f() { git diff HEAD; }; g=f; X=1 $g >.env", "written after a group"),
+    # A `$` in the first word makes it a possible call even when the words
+    # after it hold none.
+    ("f() { git diff HEAD; }; g=f; $g x >.env", "written after a group"),
     ("exec {fd}<.env; git log --stdin", "runs no command"),
     ("exec -- <.env; git log --stdin", "runs no command"),
     ("X=1 exec <.env; git log --stdin", "runs no command"),
