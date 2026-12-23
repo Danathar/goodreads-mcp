@@ -2494,9 +2494,13 @@ def _check_redirected_groups(command: str) -> None:
                 head = head[1:]
             else:
                 break
+        # With a function defined, a head word with a `$` in it (`$g`, `${g}`,
+        # `"$g"`, `"$@"`) may name it: `g=f; $g >.env` runs f with the
+        # redirection. Read as a call, the over-refusing reading.
+        expands = bool(functions) and bool(head) and "$" in head[0]
         if not written:
             pass
-        elif not head or head[0] in _GROUP_CLOSERS or head[0] in functions:
+        elif not head or head[0] in _GROUP_CLOSERS or head[0] in functions or expands:
             later = (
                 " ".join(" ".join(w) for w in commands[index + 1 : loop_end[index] + 1])
                 if index in loop_end

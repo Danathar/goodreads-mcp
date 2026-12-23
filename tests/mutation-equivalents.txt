@@ -173,13 +173,13 @@ now: if False:
 why: a nested decision (a shell string a program runs) would read both ways itself instead of inheriting the outer reading; the outer command's segments are already split before it runs, and no probe (plain-only refusals, `$` rules on main's segments) changes a verdict, so only the time it takes differs
 
 file: .claude/hooks/guard-bash.py
-line: 2507
+line: 2511
 was: f"`{written[0]}` written after a group, or on the call of "
 now: f"`{written[-1]}` written after a group, or on the call of "
 why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only
 
 file: .claude/hooks/guard-bash.py
-line: 2520
+line: 2524
 was: f"`exec {written[0]}` runs no command, so it redirects this "
 now: f"`exec {written[-1]}` runs no command, so it redirects this "
 why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only

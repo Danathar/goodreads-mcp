@@ -1152,6 +1152,15 @@ _DENIED = [
     # The call is read by its first word, and an `exec` whose only words are
     # `{NAME}` descriptors runs no command either.
     ("f() { git diff HEAD; }; f x >.env", "written after a group"),
+    # A call spelled through an expansion still runs the function: the head
+    # word is read as a possible call when a function is defined.
+    ("f() { git diff HEAD; }; g=f; $g >.env", "written after a group"),
+    ("f() { git diff HEAD; }; g=f; ${g} >.env", "written after a group"),
+    ('f() { git diff HEAD; }; g=f; "$g" >.env', "written after a group"),
+    ("f() { git diff HEAD; }; g=f; command $g >.env", "written after a group"),
+    ("f() { git diff HEAD; }; set -- f; \"$@\" >.env", "written after a group"),
+    ("f() { git log --stdin; }; g=f; $g <.env", "written after a group"),
+    ("f() { git diff HEAD; }; g=f; X=1 $g >.env", "written after a group"),
     ("exec {fd}<.env; git log --stdin", "runs no command"),
     ("exec -- <.env; git log --stdin", "runs no command"),
     ("X=1 exec <.env; git log --stdin", "runs no command"),
@@ -1555,6 +1564,12 @@ _PERMITTED = [
     "{ echo hi; } >out.txt; git log -1",
     "f() { echo hi; }; f >out; git diff HEAD",
     "f() { git log --stdin; }; f </dev/null",
+    # An expanded head word is a possible call only when a function is
+    # defined, and only with a redirection that names a file.
+    'set -- f; "$@" <.env; git log --stdin',
+    'git log -1; set -- f; "$@" >out',
+    'f() { echo hi; }; set -- f; "$@" >out; git diff HEAD',
+    'f() { git diff HEAD; }; set -- f; "$@" </dev/null',
     "eval 'f() { git diff HEAD; }'; f 2>&1",
     "exec </dev/null; git log --stdin",
     "cat <(git log -1) >/dev/null",
