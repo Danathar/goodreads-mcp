@@ -171,3 +171,45 @@ line: 2661
 was: if not outermost:
 now: if False:
 why: a nested decision (a shell string a program runs) would read both ways itself instead of inheriting the outer reading; the outer command's segments are already split before it runs, and no probe (plain-only refusals, `$` rules on main's segments) changes a verdict, so only the time it takes differs
+
+file: .claude/hooks/guard-bash.py
+line: 2511
+was: f"`{written[0]}` written after a group, or on the call of "
+now: f"`{written[-1]}` written after a group, or on the call of "
+why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only
+
+file: .claude/hooks/guard-bash.py
+line: 2524
+was: f"`exec {written[0]}` runs no command, so it redirects this "
+now: f"`exec {written[-1]}` runs no command, so it redirects this "
+why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only
+
+file: .claude/hooks/guard-bash.py
+line: 2473
+was: if lead[:1] and lead[0] in _LOOP_OPENERS:
+now: if lead[:2] and lead[0] in _LOOP_OPENERS:
+why: lead[:1] and lead[:2] are both empty exactly when lead is, so the test is true for the same commands
+
+file: .claude/hooks/guard-bash.py
+line: 2477
+was: if not opened:
+now: if True:
+why: an inner loop's keys are written again by its outer loop's `done`, read later, with the outer index, so the map ends the same; it differs only when an outer opener never closes (a string bash rejects, or a `case` pattern word such as `a|while)`), where the mutant refuses more, and pinning that as allowed would pin a gap
+
+file: .claude/hooks/guard-bash.py
+line: 2478
+was: for k in range(start, index + 1):
+now: for k in range(start, index + 0):
+why: the only key dropped is the `done` command's own, whose later slice commands[index + 1 : index + 1] is empty, the same "" as no entry
+
+file: .claude/hooks/guard-bash.py
+line: 2478
+was: for k in range(start, index + 1):
+now: for k in range(start, index + 2):
+why: the extra key is the command after the `done`, mapped to the `done`, so its later slice commands[index + 2 : index + 1] is empty, the same "" as no entry; a loop it opens overwrites the key when that loop closes
+
+file: .claude/hooks/guard-bash.py
+line: 2491
+was: while head[:1] and head[0] in ("-p", "--"):
+now: while head[:2] and head[0] in ("-p", "--"):
+why: head[:1] and head[:2] are both empty exactly when head is, so the loop runs for the same heads

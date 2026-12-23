@@ -1126,6 +1126,81 @@ _DENIED = [
     ("export PYTHONPATH=/tmp; py.test -q", "export-family"),
     ("cd /tmp && py.test -q", "may move the shell out"),
     ("echo $(id) && py.test -q", "command substitution"),
+    # A redirection that reaches a guarded command from outside its simple
+    # command (#556): after a group, on a function call, on an `eval` or
+    # `trap` text, or on an `exec` that runs no command.
+    ("{ git diff HEAD; } >.env", "written after a group"),
+    ("( git log --stdin ) <.env", "written after a group"),
+    ("for i in 1 2; do f <.env; f() { git log --stdin; }; done", "written after a group"),
+    ("while :; do f >.env; f() { git diff HEAD; }; done", "written after a group"),
+    ("f() { git diff HEAD; }; time f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; time -p f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; X=1 f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; LC_ALL=C f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; X=1 time f >.env", "written after a group"),
+    ("f() { git diff HEAD; }; time X=1 f >.env", "written after a group"),
+    ("f() { git log --stdin; }; X=1 f <.env", "written after a group"),
+    ("while true; do git log --stdin; done <.env", "written after a group"),
+    ("f() { eval 'git log --stdin'; }; f <.env", "written after a group"),
+    ("function f { g; }; g() { git diff HEAD; }; f >.env", "written after a group"),
+    ("eval 'f() { git log --stdin; }'; f <.env", "written after a group"),
+    ("f() { git diff HEAD; }; eval 'f; true' >.env", "written after a group"),
+    ("f() { git diff HEAD; }; eval 'true;' 'f >.env'", "written after a group"),
+    ("f() { git diff HEAD; }; eval -- 'f >.env'", "written after a group"),
+    ("exec 3<.env; git log --stdin <&3", "runs no command"),
+    ("trap 'exec <.env' DEBUG; git log --stdin", "runs no command"),
+    # The call is read by its first word, and an `exec` whose only words are
+    # `{NAME}` descriptors runs no command either.
+    ("f() { git diff HEAD; }; f x >.env", "written after a group"),
+    # A call spelled through an expansion still runs the function: the head
+    # word is read as a possible call when a function is defined.
+    ("f() { git diff HEAD; }; g=f; $g >.env", "written after a group"),
+    ("f() { git diff HEAD; }; g=f; ${g} >.env", "written after a group"),
+    ('f() { git diff HEAD; }; g=f; "$g" >.env', "written after a group"),
+    ("f() { git diff HEAD; }; g=f; command $g >.env", "written after a group"),
+    ("f() { git diff HEAD; }; set -- f; \"$@\" >.env", "written after a group"),
+    ("f() { git log --stdin; }; g=f; $g <.env", "written after a group"),
+    ("f() { git diff HEAD; }; g=f; X=1 $g >.env", "written after a group"),
+    # A `$` in the first word makes it a possible call even when the words
+    # after it hold none.
+    ("f() { git diff HEAD; }; g=f; $g x >.env", "written after a group"),
+    ("exec {fd}<.env; git log --stdin", "runs no command"),
+    ("exec -- <.env; git log --stdin", "runs no command"),
+    ("X=1 exec <.env; git log --stdin", "runs no command"),
+    ("exec -c <.env; git log --stdin", "runs no command"),
+    ("exec -l <.env; git log --stdin", "runs no command"),
+    ("exec -a name <.env; git log --stdin", "runs no command"),
+    ("exec -cl -a name -- <.env; git log --stdin", "runs no command"),
+    ("exec -a <.env; git log --stdin", "runs no command"),
+    # `time` and `time -p` in front of an `exec` that runs no command.
+    ("time exec <.env; git log --stdin", "runs no command"),
+    ("time -p exec <.env; git log --stdin", "runs no command"),
+    # A loop opened after `then` (or `do`, `else`, `{`) is a loop too, a
+    # `done` with words after it still closes one, and a `done` with no loop
+    # open (`time while` is not read as an opener) closes nothing.
+    (
+        "if true; then while :; do f >.env; f() { git diff HEAD; }; done; fi",
+        "written after a group",
+    ),
+    ("while :; do f >.env; f() { git diff HEAD; }; done < /dev/null", "written after a group"),
+    ("time while :; do git diff HEAD; done >.env", "written after a group"),
+    # Inside a loop, every command after the call up to and including the
+    # loop's `done` counts: the `function f` header right after the call,
+    # and the words of the `done` itself.
+    ("while :; do f >.env; function f { git diff HEAD; }; done", "written after a group"),
+    ("while :; do f >.env; f() { :; }; done >git.log", "written after a group"),
+    # `-c` and `--config-env` outside a few sections that name no program.
+    ("git -c diff.external=/tmp/prog diff HEAD", "sets configuration for this command"),
+    ("git -c Core.FSMonitor=/tmp/prog status", "sets configuration for this command"),
+    ("git --config-env=core.pager=V log -1", "sets configuration for this command"),
+    ("git --config-env include.path=V log -1", "sets configuration for this command"),
+    # A `function NAME` header no longer hides what its body sets.
+    ("function f { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
+    ("function f() { HOME=/tmp; }; f; git log -p", "assigned or unset earlier"),
+    ("function f { cd /tmp; }; f; git diff -- x .env", "may move the shell out"),
+    # The word after the name can be `for` or `select`, which `_assigned_by_builtin`
+    # reads as a command's first word, so the header skips exactly name + one word.
+    ("function f for HOME in /tmp; do git log -1; done; f", "assigned or unset earlier"),
 ]
 
 # Ordinary invocations the guard must not touch. The first line is the exact
@@ -1390,7 +1465,7 @@ _PERMITTED = [
     # a guarded command inside a compound command, and a `-C` or `cd` that
     # stays inside the checkout change nothing git loads (#470).
     "read -r line < README.md; git log -1",
-    "while read -r line; do git log -1; done < README.md",
+    "while read -r line; do git log -1; done < /dev/null",
     "IFS= read -r line < README.md; git status",
     # The commands inside a process substitution are not operands of the
     # builtin that reads it: `$y` there is a value, not a name assigned.
@@ -1486,6 +1561,47 @@ _PERMITTED = [
     "git -C tests log -1",
     "git -C tests diff -- ../README.md",
     "git -C . status",
+    # A group, a function call, an `eval` or an `exec` whose redirection
+    # names no file, or whose commands name nothing guarded (#556).
+    "{ git log -1; } 2>&1",
+    "{ echo hi; } >out.txt; git log -1",
+    "f() { echo hi; }; f >out; git diff HEAD",
+    "f() { git log --stdin; }; f </dev/null",
+    # An expanded head word is a possible call only when a function is
+    # defined, and only with a redirection that names a file.
+    'set -- f; "$@" <.env; git log --stdin',
+    'git log -1; set -- f; "$@" >out',
+    'f() { echo hi; }; set -- f; "$@" >out; git diff HEAD',
+    'f() { git diff HEAD; }; set -- f; "$@" </dev/null',
+    "eval 'f() { git diff HEAD; }'; f 2>&1",
+    "exec </dev/null; git log --stdin",
+    "cat <(git log -1) >/dev/null",
+    "git log -1; echo >out",
+    "git log -1; exec echo hi >out",
+    "git log -1; echo 'g()'; g >out",
+    "exec 3<README.md; cat <&3",
+    # A closer as a later word is an operand, an `exec` with a command after
+    # it runs that command, and an `eval` text that does not tokenise is left
+    # as it was.
+    "git log -1; echo done >out",
+    "git log -1; exec date >out",
+    "git log -1; eval \"echo 'x\" >out",
+    "git -c user.name=x log -1",
+    # The call's own words and the commands after the loop's `done` are not
+    # loop text.
+    "while false; do f git >out; done; f() { echo hi; }",
+    "while false; do f >out; done; git log -1; f() { echo hi; }",
+    # A bare `time` and an assignment-only command keep their words.
+    "git log -1; time; echo >out",
+    "git log -1; X=1 >out",
+    # Only `-c`, `-l`, `-a NAME` and `--` are `exec` options: after `--`, a
+    # lone `-`, a word with no dash, or another dashed word, `exec` runs a
+    # command, and the `-c` taken off is the option, not the last word.
+    "git log -1; exec -- date >out",
+    "git log -1; exec - >out",
+    "git log -1; exec cal >out",
+    "git log -1; exec -p >out",
+    "git log -1; exec -c date >out",
 ]
 
 
@@ -1839,6 +1955,16 @@ def test_a_command_with_no_continuation_is_read_once(guard, monkeypatch):
     assert calls == ["git status --short"]
 
 
+def test_a_command_with_no_redirection_skips_the_group_reading(guard, monkeypatch):
+    # Every refusal of `_check_redirected_groups` needs a `<` or a `>`, and a
+    # string with neither is not tokenised a second time (#410, #556).
+    calls = []
+    real = guard._group_tokens
+    monkeypatch.setattr(guard, "_group_tokens", lambda t: calls.append(t) or real(t))
+    assert guard.decide("git log -1", _ROOT) is None
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("command", "uncommented"),
     [
@@ -2187,7 +2313,9 @@ _UNREACHABLE: tuple[tuple[str, str, str], ...] = (
         "but a git global option stands before the subcommand, so the string "
         "begins `git -c` and matches no row. `--exec-path` and `--config-env` "
         "are the same shape. A `-c` written *after* the subcommand is git's "
-        "combined-diff flag and takes no value",
+        "combined-diff flag and takes no value. The guard refuses this exact "
+        "string too since #556 (pinned as denied above), so the allow list "
+        "is no longer the only thing in front of it",
     ),
 )
 
@@ -2352,8 +2480,8 @@ _MUTATIONS: tuple[tuple[str, str, str, str], ...] = (
     ),
     (
         "reserved words and prefixes taken off before the first word is read",
-        "while i < len(words) and words[i] in _LEADING_KEYWORDS:",
-        "while False:",
+        "if words[i] not in _LEADING_KEYWORDS:",
+        "if True:",
         "if true; then HOME=planted; git log -1; fi",
     ),
     (
@@ -2627,9 +2755,10 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group():
 
     `(git diff HEAD) >README.md` and `{ git log --stdin; } <.env` write and
     read the same files as the denied `git diff HEAD >README.md` and
-    `git log --stdin <.env`, but the redirection stands outside the verb, and
-    the guard does not charge it to the verb (#144). It does not need to while
-    nothing here reaches those strings: Claude Code asks before it runs any
+    `git log --stdin <.env`, but the redirection stands outside the verb. The
+    guard did not charge it to the verb (#144); it does now when the group
+    names a guarded command (#556), and this check stays as a second line:
+    nothing here reaches those strings, since Claude Code asks before it runs any
     command that contains a subshell or a brace group, whatever the allow rows
     say about the command inside ("Contains subshell", "Contains
     compound_statement"). Checked on 2.1.273 and 2.1.280 with
@@ -2651,9 +2780,9 @@ def test_no_allow_rule_reaches_a_redirection_written_after_a_group():
     ]
     assert reaching == [], (
         f"{reaching} can let a command that contains a subshell, a brace group or "
-        "an if/for/while compound run with no prompt, and the guard does not charge "
-        "a redirection written after the group to the command inside it. Teach the "
-        "guard that before adding the row."
+        "an if/for/while compound run with no prompt, and the guard reads a "
+        "redirection written after the group only for the guarded commands it "
+        "names. Check the guard covers the row before adding it."
     )
 
 

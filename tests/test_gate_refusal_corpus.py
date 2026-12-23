@@ -54,7 +54,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "3a3a6b6966b494bc9fd7d23e77e7a4c5d7808170aec2abf376df2be7e06ff6bc"
+CANONICAL_SHA256 = "88c73beb7c412f0320d7d0ab5f5a2b755791c1debe42d57c9006d314d11a3645"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The
@@ -612,7 +612,7 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 row = {**SAMPLE_ROW, "verdict": ALLOW, "command": command}
                 self.assertFalse(starts_with_refused_wrapper(row))
 
-    def test_the_corpus_rows_skipped_here_are_the_four_wrapped_allow_rows(self) -> None:
+    def test_the_corpus_rows_skipped_here_are_the_wrapped_allow_rows(self) -> None:
         corpus = json.loads(CORPUS.read_text(encoding="utf-8"))
         skipped = {row["id"] for row in corpus["rows"] if starts_with_refused_wrapper(row)}
         self.assertEqual(
@@ -624,6 +624,9 @@ class RefusedWrapperSkipTests(unittest.TestCase):
                 # `exec {fd}>/dev/null; git log -1`: the `{fd}` form itself is
                 # pinned as allowed behind `:` in tests/test_agent_permissions.py.
                 "config-reach-allow-descriptor-variable",
+                # `exec </dev/null; git log --stdin`: pinned as allowed in
+                # tests/test_agent_permissions.py (#556).
+                "allow-exec-redirect-dev-null",
             },
         )
 

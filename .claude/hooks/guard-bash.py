@@ -96,7 +96,7 @@ Seven ways that used to come apart, all of them a bypass:
   truncating `out`. The guard now also scans the command word as typed for
   this spelling (`_backslash_wrapper`, #128).
 
-Four shapes of the corpus are decided as *not reachable* rather than refused,
+Three shapes of the corpus are decided as *not reachable* rather than refused,
 so a later pass does not work them out again. Each rests on the allow list,
 not on a guess about what is dangerous:
 
@@ -116,8 +116,11 @@ not on a guess about what is dangerous:
   or `--config-env safe.*` sets the key at command scope, which wins over
   the settings env. `-C` with a directory outside the checkout is refused
   too, since its operands then name files there, and the subcommand behind
-  any global option is checked as if it stood first (#470). The other global
-  options stay unreachable in this sense.
+  any global option is checked as if it stood first (#470). `-c` and
+  `--config-env` are refused for every key outside a short list of sections
+  that name no program (`_GIT_SAFE_CONFIG_SECTIONS`), since `diff.external`,
+  `core.fsmonitor` and many other keys name a program git runs (#556). The
+  other global options stay unreachable in this sense.
 * A brace-expanded command name, `{,git} diff`. bash drops the empty
   alternative as an unquoted null word, so this really does run git (checked
   against bash 5.3); the string begins `{,git}` and matches no row.
@@ -125,13 +128,15 @@ not on a guess about what is dangerous:
   `Bash(pytest *)` wants a string beginning `pytest ` -- so it prompts on its
   own account; it is read here because a guard that recognised one spelling of
   an interpreter and not another would be deciding by accident.
-* A redirection written after a subshell or a brace group,
-  `(git diff HEAD) >README.md` or `{ git log --stdin; } <.env` (#144). bash
-  applies it to the verb inside, but the guard charges it to no verb, because
-  `(`, `)` and the `;` before `}` end the simple command it belongs to. Claude
-  Code asks before it runs any command that contains a subshell or a brace
-  group, whatever the allow rows say (checked on 2.1.273 and 2.1.280). No row
-  here names one, and `tests/test_agent_permissions.py` fails if one is added.
+
+A redirection written after a subshell, a brace group or another compound
+command, `(git diff HEAD) >README.md` or `{ git log --stdin; } <.env`, used to
+be the fourth such shape (#144): Claude Code asks before it runs any command
+that contains one. Bypass and auto modes ask for nothing, so it is refused now
+when a guarded command comes before it, and so is a redirection on the call of
+a function defined in the string, with `eval` and `trap` texts read in place,
+and one on an `exec` that runs no command and so redirects the shell itself
+(#556). See `_check_redirected_groups`.
 
 Nothing here reasons across Bash tool calls. A call does not inherit the
 previous call's environment (verified on Claude Code 2.1.267: `export X=1` in
@@ -1487,6 +1492,14 @@ _GIT_GLOBAL_VALUE_NEXT = frozenset(
     {"-C", "-c", "--namespace", "--config-env", "--super-prefix", "--attr-source"}
 )
 
+# The config sections a `-c` or `--config-env` before the subcommand may set.
+# An allow list, as `SAFE_ENV` is, because the keys that name a program are
+# too many to list (`diff.external`, `core.fsmonitor`, `core.pager`,
+# `diff.<driver>.textconv`, `include.path`, ...), and a deny list of the ones
+# thought of so far admits the rest (#556). No key in these names a program
+# or a file git loads.
+_GIT_SAFE_CONFIG_SECTIONS = frozenset({"color", "user", "branch"})
+
 
 def _check_git_globals(
     words: list[str], env: list[str], cwd: Path, made: bool
@@ -1572,6 +1585,17 @@ def _check_git_globals(
                     "repository from running a program: config set on the "
                     "command line wins over the settings env. Run git "
                     "without it"
+                )
+            section = key.partition(".")[0].lower()
+            if key and section not in _GIT_SAFE_CONFIG_SECTIONS:
+                raise Denied(
+                    f"`git {option} {key}` sets configuration for this command, "
+                    "and many keys name a program git runs: `-c "
+                    "diff.external=prog` runs prog once per changed file and "
+                    "`-c core.fsmonitor=prog` runs it before `git status` or "
+                    "`git diff` compares the work tree. Only the sections "
+                    f"{', '.join(sorted(_GIT_SAFE_CONFIG_SECTIONS))} are "
+                    "allowed here. Run git without it"
                 )
         i += 2 if word in _GIT_GLOBAL_VALUE_NEXT else 1
     return len(words), here
@@ -2171,7 +2195,15 @@ def _command_words(words: list[str]) -> list[str]:
 
     words, _ = _split_redirections(words)
     i = 0
-    while i < len(words) and words[i] in _LEADING_KEYWORDS:
+    while i < len(words):
+        # `function f { HOME=/tmp; }` defines f, and its body runs in this
+        # shell when f is called, as `f() { HOME=/tmp; }` does; the header
+        # hid the assignment behind it (#556).
+        if words[i] == "function":
+            i += 2
+            continue
+        if words[i] not in _LEADING_KEYWORDS:
+            break
         i += 1
         # `command -p unset GIT_CONFIG_COUNT` runs `unset`: the options of
         # `command` (`-p`, `-v`, `-V`, `--`) stand between it and the name it
@@ -2317,6 +2349,206 @@ def _assigned_by_builtin(words: list[str]) -> list[str]:
                     names.append(value)
                 break
     return names
+
+
+# ------------------------------------------- redirections on a group or call
+
+# A redirection written after a compound command applies to every command in
+# it, and one written on the call of a shell function applies to every
+# command its body runs: `{ git diff HEAD; } >.env` and
+# `f() { git diff HEAD; }; f >.env` truncate .env before git starts, as
+# `git diff HEAD >.env` does. The simple-command reading charges neither to
+# git, because the redirection stands in a command of its own (`} >.env`,
+# `f >.env`). Nor does it charge an `exec` that runs no command, which
+# redirects the shell itself for every later command: `exec <.env; git log
+# --stdin` prints the first line of .env (#556). See `_check_redirected_groups`.
+_GROUP_CLOSERS = frozenset({"}", "fi", "done", "esac"})
+
+# An operator token cut into its `(` and `)`, keeping `<(` and `>(` whole:
+# `)>` is `)` then `>`, and `f()` defines a function.
+_PAREN_SPLIT_RE = re.compile(r"[<>]\(|[()]|(?:[^()<>]|[<>](?!\())+")
+
+
+def _separates(token: str) -> bool:
+    """Whether a token ends a simple command: an operator that is not a
+    redirection. A `(` or `)` does; a `<(` does not."""
+    return _is_operator(token) and not _is_redirection(token)
+
+
+def _file_redirections(words: list[str]) -> list[str]:
+    """The redirections in these words that open a file: not a descriptor
+    duplication (`2>&1`), and not /dev/null, which holds nothing to read and
+    keeps nothing written."""
+    _, found = _split_redirections(words)
+    return [r for r in found if re.sub(r"^[0-9]*[<>&|]+", "", r) != "/dev/null"]
+
+
+def _group_tokens(text: str) -> list[str]:
+    """The tokens of `text`, with each `(` and `)` a token of its own, and
+    the text of each `eval`, and the command of each `trap`, read in place.
+
+    Both run that text in this shell, so it is read as a brace group, and a
+    redirection written on the `eval` is written after the group:
+    `eval 'true; f' >.env` reads as `{ true; f; } <>.env`, each file it
+    opens carried by a `<`. A text that does not tokenise is left as it was.
+    Raises ValueError when `text` itself does not.
+    """
+    tokens: list[str] = []
+    for token in _tokenise(text):
+        _spend()
+        tokens += _PAREN_SPLIT_RE.findall(token) if _is_operator(token) else [token]
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        _spend()
+        word = tokens[i]
+        i += 1
+        if word not in ("eval", "trap"):
+            out.append(word)
+            continue
+        end = next((k for k in range(i, len(tokens)) if _separates(tokens[k])), len(tokens))
+        args, _ = _split_redirections(tokens[i:end])
+        written = _file_redirections(tokens[i:end])
+        if word == "eval":
+            text = " ".join(itertools.dropwhile(lambda w: w == "--", args))
+        else:
+            # `trap [--] COMMAND SIGNAL...`: the command is the first operand.
+            text = next(itertools.dropwhile(lambda w: w.startswith("-"), args), "")
+        try:
+            inner = _group_tokens(text)
+        except ValueError:
+            out.append(word)
+            continue
+        out += ["{", *inner, ";", "}", *(part for r in written for part in ("<", r))]
+        i = end
+    return out
+
+
+_LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
+
+
+def _check_redirected_groups(command: str) -> None:
+    """Refuse a redirection that reaches a guarded command from outside its
+    simple command (#556): one written after a group (`}`, `)`, `fi`,
+    `done`, `esac`, so `coproc { ...; }` too) or on the call of a function
+    defined in the string, when a guarded command is named before it, and one
+    on an `exec` that runs no command, in a string that names one anywhere.
+    `eval` and `trap` texts are read in place (`_group_tokens`).
+
+    What the group holds, or the function's body, is not worked out: every
+    word before the redirection counts, the over-refusing reading.
+    """
+    # Every refusal below needs a file redirection, and a redirection is
+    # written with a `<` or a `>`. A string with neither is left alone before
+    # it is read a second time: a 330 KB path glob already used most of the
+    # budget in the pass above (#410).
+    if "<" not in command and ">" not in command:
+        return
+    if not _names_guarded(command):
+        return
+    try:
+        tokens = _group_tokens(command)
+    except ValueError:
+        return
+    functions = {name for word, name in zip(tokens, tokens[1:]) if word == "function"}
+    functions |= {
+        name
+        for name, opening, closing in zip(tokens, tokens[1:], tokens[2:])
+        if (opening, closing) == ("(", ")")
+    }
+    commands: list[list[str]] = [[]]
+    for token in tokens:
+        if _separates(token):
+            commands.append([])
+        else:
+            commands[-1].append(token)
+    # A loop body runs again, so a function defined after the call exists on
+    # the next pass: for a command inside a loop, the text up to the
+    # outermost loop's `done` counts as well as the text before it.
+    loop_end: dict[int, int] = {}
+    opened: list[int] = []
+    for index, words in enumerate(commands):
+        _spend()
+        lead = words[1:] if words[:1] in (["do"], ["then"], ["else"], ["{"]) else words
+        if lead[:1] and lead[0] in _LOOP_OPENERS:
+            opened.append(index)
+        elif lead[:1] == ["done"] and opened:
+            start = opened.pop()
+            if not opened:
+                for k in range(start, index + 1):
+                    loop_end[k] = index
+    before = ""
+    for index, words in enumerate(commands):
+        _spend()
+        written = _file_redirections(words)
+        head = _command_words(words)
+        # `time f >.env`, `time -p f >.env`, `X=1 f >.env` and
+        # `X=1 time f >.env` redirect f: read past the assignments and `time`
+        # words, in any order. An assignment-only command keeps its head.
+        while True:
+            if head[:1] == ["time"]:
+                head = head[1:]
+                while head[:1] and head[0] in ("-p", "--"):
+                    head = head[1:]
+            elif len(head) > 1 and _ASSIGNMENT_RE.match(head[0]):
+                head = head[1:]
+            else:
+                break
+        # With a function defined, a head word with a `$` in it (`$g`, `${g}`,
+        # `"$g"`, `"$@"`) may name it: `g=f; $g >.env` runs f with the
+        # redirection. Read as a call, the over-refusing reading.
+        expands = bool(functions) and bool(head) and "$" in head[0]
+        if not written:
+            pass
+        elif not head or head[0] in _GROUP_CLOSERS or head[0] in functions or expands:
+            later = (
+                " ".join(" ".join(w) for w in commands[index + 1 : loop_end[index] + 1])
+                if index in loop_end
+                else ""
+            )
+            if _names_guarded(before) or _names_guarded(later):
+                raise Denied(
+                    f"`{written[0]}` written after a group, or on the call of "
+                    "a function, applies to every command the group or the "
+                    "function's body runs, and a guarded command comes before "
+                    "it: `{ git diff HEAD; } >.env` and `f() { git diff HEAD; "
+                    "}; f >.env` truncate .env before git starts, as `git diff "
+                    "HEAD >.env` does, and so does one on an `eval` of such a "
+                    "text. Run the guarded command without the redirection"
+                )
+        elif head[0] == "exec" and all(
+            _DESCRIPTOR_VARIABLE_RE.fullmatch(word)
+            for word in _exec_operands(head[1:])
+        ):
+            raise Denied(
+                f"`exec {written[0]}` runs no command, so it redirects this "
+                "shell for every command after it, and a guarded command in "
+                "this string inherits the file: `exec <.env; git log --stdin` "
+                "prints the first line of .env. Run the guarded command "
+                "without it"
+            )
+        before += " " + " ".join(words)
+
+
+def _exec_operands(words: list[str]) -> list[str]:
+    """The words of an `exec` after its options.
+
+    `exec -c`, `-l`, `-a NAME` (alone or bundled, `-cla NAME`) and `--` only
+    shape the command `exec` would run, so `exec -- <.env` and
+    `exec -a x <.env` run no command either.
+    """
+    rest = list(words)
+    while rest:
+        word = rest[0]
+        if word == "--":
+            return rest[1:]
+        if len(word) > 1 and word[0] == "-" and all(c in "cla" for c in word[1:]):
+            rest.pop(0)
+            if word.endswith("a") and rest:
+                rest.pop(0)
+            continue
+        break
+    return rest
 
 
 # The characters that open an extglob group when an unquoted `(` touches them.
@@ -2860,6 +3092,9 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                             "the guard could not parse the string handed to "
                             "`eval`; rephrase it"
                         ) from None
+        # After every simple command passed on its own, so a refusal there
+        # keeps its own reason.
+        _check_redirected_groups(command)
     except Denied as exc:
         return str(exc)
     return None
