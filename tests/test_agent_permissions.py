@@ -1159,6 +1159,24 @@ _DENIED = [
     ("exec -l <.env; git log --stdin", "runs no command"),
     ("exec -a name <.env; git log --stdin", "runs no command"),
     ("exec -cl -a name -- <.env; git log --stdin", "runs no command"),
+    ("exec -a <.env; git log --stdin", "runs no command"),
+    # `time` and `time -p` in front of an `exec` that runs no command.
+    ("time exec <.env; git log --stdin", "runs no command"),
+    ("time -p exec <.env; git log --stdin", "runs no command"),
+    # A loop opened after `then` (or `do`, `else`, `{`) is a loop too, a
+    # `done` with words after it still closes one, and a `done` with no loop
+    # open (`time while` is not read as an opener) closes nothing.
+    (
+        "if true; then while :; do f >.env; f() { git diff HEAD; }; done; fi",
+        "written after a group",
+    ),
+    ("while :; do f >.env; f() { git diff HEAD; }; done < /dev/null", "written after a group"),
+    ("time while :; do git diff HEAD; done >.env", "written after a group"),
+    # Inside a loop, every command after the call up to and including the
+    # loop's `done` counts: the `function f` header right after the call,
+    # and the words of the `done` itself.
+    ("while :; do f >.env; function f { git diff HEAD; }; done", "written after a group"),
+    ("while :; do f >.env; f() { :; }; done >git.log", "written after a group"),
     # `-c` and `--config-env` outside a few sections that name no program.
     ("git -c diff.external=/tmp/prog diff HEAD", "sets configuration for this command"),
     ("git -c Core.FSMonitor=/tmp/prog status", "sets configuration for this command"),
@@ -1551,6 +1569,21 @@ _PERMITTED = [
     "git log -1; exec date >out",
     "git log -1; eval \"echo 'x\" >out",
     "git -c user.name=x log -1",
+    # The call's own words and the commands after the loop's `done` are not
+    # loop text.
+    "while false; do f git >out; done; f() { echo hi; }",
+    "while false; do f >out; done; git log -1; f() { echo hi; }",
+    # A bare `time` and an assignment-only command keep their words.
+    "git log -1; time; echo >out",
+    "git log -1; X=1 >out",
+    # Only `-c`, `-l`, `-a NAME` and `--` are `exec` options: after `--`, a
+    # lone `-`, a word with no dash, or another dashed word, `exec` runs a
+    # command, and the `-c` taken off is the option, not the last word.
+    "git log -1; exec -- date >out",
+    "git log -1; exec - >out",
+    "git log -1; exec cal >out",
+    "git log -1; exec -p >out",
+    "git log -1; exec -c date >out",
 ]
 
 
