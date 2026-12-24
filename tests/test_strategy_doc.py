@@ -38,3 +38,28 @@ def test_schedules_the_page_states_match_the_workflows():
     ):
         assert re.search(cron, text), f"{source} no longer runs at {stated}"
         assert stated in STRATEGY, f"docs/strategy.md no longer states {stated}"
+
+
+def test_release_readiness_read_points_at_the_rule_and_runbook_it_names():
+    # The "before the 1st" read in signal 5 sends a missed version bump to a
+    # standing decision and two runbook sections. A renamed decision or
+    # heading would leave the reader at a dead end, so each is joined here.
+    agents = (ROOT / "AGENTS.md").read_text()
+    assert '"Version bump for a scheduled release"' in STRATEGY
+    assert "**Version bump for a scheduled release.**" in agents
+    runbook_lines = (ROOT / "docs" / "ai-ops-runbook.md").read_text().splitlines()
+    for anchor, heading in (
+        ("a-version-bump-pull-request-without-prepare", "### A version-bump pull request without `prepare`"),
+        ("a-release-run-refused", "## A release run refused"),
+    ):
+        assert f"ai-ops-runbook.md#{anchor}" in STRATEGY, f"docs/strategy.md no longer links #{anchor}"
+        assert heading in runbook_lines, f"docs/ai-ops-runbook.md no longer has {heading!r}"
+    # The read counts the same changes the release gate counts.
+    release = (ROOT / ".github" / "workflows" / "release.yml").read_text()
+    assert "-- goodreads_mcp/" in STRATEGY
+    assert "goodreads_mcp/" in release
+    for refusal in ("Tag $VERSION already exists", "$VERSION is not newer than the latest release"):
+        assert refusal in release, f"release.yml no longer refuses with {refusal!r}"
+    flat = " ".join(STRATEGY.split())
+    assert "`Tag <version> already exists`" in flat
+    assert "`<version> is not newer than the latest release`" in flat
