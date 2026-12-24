@@ -158,10 +158,35 @@ gh run list --repo Danathar/goodreads-mcp --workflow release.yml --event schedul
 gh variable list --repo Danathar/goodreads-mcp
 ```
 
+Before the 1st, check that a release that is due can go out. Run this in a
+clone with the tags fetched (`git fetch --tags origin`):
+
+```bash
+# changes a user would install since the latest release;
+# prints nothing when the 1st has nothing to release
+latest="$(gh release view --repo Danathar/goodreads-mcp --json tagName --jq .tagName)"
+git log --oneline "$latest"..origin/main -- goodreads_mcp/
+
+# the version main carries
+git show origin/main:pyproject.toml | grep -m1 '^version'
+```
+
+On track: the first command prints nothing, or `main` carries a version
+newer than `$latest`. When it lists commits and `main` still carries
+`$latest`, the run on the 1st will stop at `Validate the version`. Raising
+the version is the hive's job under the AGENTS.md standing decision
+"Version bump for a scheduled release": it picks the number with
+`scripts/next_version.py`, as
+[the runbook](ai-ops-runbook.md#a-version-bump-pull-request-without-prepare)
+describes.
+
 A scheduled run that ended `failure` is worth opening: the run log says which
-refusal condition from CONTRIBUTING.md it hit, and some of them (version not
-newer than the last release, no passing `test` check) are expected stops
-rather than faults.
+refusal condition from CONTRIBUTING.md it hit, and
+[the runbook](ai-ops-runbook.md#a-release-run-refused) gives the fix for
+each. A `Tag <version> already exists` or `<version> is not newer than the
+latest release` stop means nobody raised the number before the run: the step above was
+missed, and it is not an expected stop. A `test` check on `main` that is not
+green stops the run too; fix `main` first.
 
 ### 6. Is the coverage floor intact? (the floor is constant; the reading is not)
 
