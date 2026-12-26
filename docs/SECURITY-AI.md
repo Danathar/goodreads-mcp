@@ -319,7 +319,13 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   `setarch`, `sudo`, `strace` or `sh -c`, the guarded command or command string
   it is handed is checked as if it stood alone. `sudo git diff HEAD` passes
   because `git diff HEAD` does. The arguments of `echo`, `printf`, `grep`,
-  `egrep` and `fgrep` are not read this way.
+  `egrep` and `fgrep` are not read this way, unless a shell runs what is
+  printed. A shell with no script and no `-c` runs its standard input, so the
+  text an `echo` or `printf` in its pipeline prints
+  (`printf 'git log --output=x\n' | sh`) and a here-string
+  (`bash <<< '...'`) are checked as its `-c` string would be. Harmless text
+  passes (`printf 'git log -1\n' | sh`). Text the string does not hold, such as
+  a file or another program's output, cannot be checked.
 - **wrapper**: a wrapper such as `env`, `command`, `exec`, `time`, `builtin`,
   `nohup`, `nice`, `timeout`, `stdbuf`, `xargs` or a path to `noglob` is
   refused in front of a guarded command, whatever its options. A bare `noglob`

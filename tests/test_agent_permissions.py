@@ -1632,6 +1632,161 @@ def test_the_guard_stays_silent_on(guard, command: str):
     assert guard.decide(command, _ROOT) is None
 
 
+# Text fed to a shell runs as though it were typed (#565). The first six are the
+# issue's; the shared corpus gains the same rows as `shell-stdin-*`.
+_HIDDEN = "git diff --no-index /dev/null .env"
+_FED_DENIED = [
+    f"echo '{_HIDDEN}' | bash",
+    f"printf '{_HIDDEN}\\n' | sh",
+    f"printf '%s\\n' '{_HIDDEN}' | sh",
+    f"bash <<< '{_HIDDEN}'",
+    "printf 'git log --output=x\\n' | sh",
+    "echo git log --output=x | bash",
+    # Other ordinary spellings of the printer, the pipe and the shell
+    f"echo -n '{_HIDDEN}' | bash",
+    f"echo -e 'true\\n{_HIDDEN}' | bash",
+    f"printf -- '{_HIDDEN}\\n' | sh",
+    f"printf '%s\\n' 'git status' '{_HIDDEN}' | sh",
+    f"X=1 printf '{_HIDDEN}\\n' | /bin/sh",
+    f"echo '{_HIDDEN}' |& bash",
+    f"echo '{_HIDDEN}' |\nbash",
+    f"echo '{_HIDDEN}' | \n bash",
+    f"echo '{_HIDDEN}' | tee log.txt | bash",
+    f"cat <<< '{_HIDDEN}' | bash",
+    f"echo '{_HIDDEN}' | sudo bash -s",
+    f"echo '{_HIDDEN}' | timeout 5 bash",
+    "echo 'pytest /tmp/evil.py' | bash",
+    # Groups, on either side of the pipe
+    f"(echo '{_HIDDEN}') | sh",
+    f"{{ echo '{_HIDDEN}'; true; }} | sh",
+    f"{{ echo }}; echo '{_HIDDEN}'; }} | sh",
+    f"if true; then echo '{_HIDDEN}'; fi | sh",
+    f"for i in 1; do echo '{_HIDDEN}'; done | sh",
+    f"case x in x) echo '{_HIDDEN}';; esac | sh",
+    f"cat <(echo '{_HIDDEN}'; true) | sh",
+    f"echo '{_HIDDEN}' | {{ true; bash; }}",
+    f"{{ bash; }} <<< '{_HIDDEN}'",
+    f"eval \"echo '{_HIDDEN}' | bash\"",
+    f"bash -c \"echo '{_HIDDEN}' | bash\"",
+    # Each line passes alone; the shell runs the `cd` first.
+    "{ echo 'cd /tmp'; echo 'git diff -- x .env'; } | bash",
+    # A link made earlier in the string, as for a typed `cd`
+    "ln -s / t; echo 'cd t && git diff -- x .env' | bash",
+    "ln -s / t; git status; echo 'cd t && git diff -- x .env' | bash",
+]
+_FED_PERMITTED = [
+    "printf 'git log -1\\n' | sh",
+    "echo git status | bash",
+    "bash <<< 'git log -1'",
+    "{ echo git status; echo git log -1; } | sh",
+    "echo 'cd tests && git log -1' | sh",
+    "echo \"it's fine\" | bash",
+    "echo hi | (cd /tmp; bash)",
+    # No shell reads the text.
+    f"echo '{_HIDDEN}' | tee notes.txt",
+    f"echo '{_HIDDEN}' | grep bash",
+    f"gh pr create --label bash --body-file - <<< '{_HIDDEN}'",
+    f"echo '{_HIDDEN}'; bash",
+    f"echo '{_HIDDEN}' | wc -l; echo hi | sh",
+    f"echo '{_HIDDEN}' | wc -l\necho hi | sh",
+    f"(echo '{_HIDDEN}'); echo hi | sh",
+    f"{{ echo '{_HIDDEN}'; }}; echo hi | sh",
+    f"{{ (echo '{_HIDDEN}'); }}; echo hi | sh",
+    f"echo if; echo '{_HIDDEN}'; echo hi | sh",
+    # The shell has a program of its own, so the text is its data.
+    f"echo '{_HIDDEN}' | bash check.sh",
+    f"echo '{_HIDDEN}' | bash -c cat",
+]
+
+
+@pytest.mark.parametrize("command", _FED_DENIED, ids=_FED_DENIED)
+def test_a_refused_command_fed_to_a_shell_is_refused(guard, command):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None and "text fed to a shell on its standard input" in reason, reason
+
+
+@pytest.mark.parametrize("command", _FED_PERMITTED, ids=_FED_PERMITTED)
+def test_harmless_text_and_text_no_shell_runs_are_left_alone(guard, command):
+    assert guard.decide(command, _ROOT) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "change"),
+    [
+        ("echo 'git diff -- x .env' | (cd /tmp; bash)", "cd /tmp"),
+        ("echo 'git log -p' | { HOME=/tmp; bash; }", "HOME"),
+        ("echo 'git log -p' | { . ./env.sh; bash; }", "."),
+        ("echo 'git diff HEAD' | { export GIT_EXTERNAL_DIFF=/tmp/p; bash; }", None),
+    ],
+)
+def test_a_change_right_before_the_shell_refuses_the_text(guard, command, change):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None and reason.startswith("text fed to a shell names a guarded"), reason
+    assert change is None or f"`{change}`" in reason, reason
+
+
+@pytest.mark.parametrize(
+    ("arguments", "reads"),
+    [
+        ("", True),
+        ("-", True),
+        ("--", True),
+        ("-e", True),
+        ("-s", True),
+        ("-es one two", True),
+        ("--norc", True),
+        ("--rcfile rc", True),
+        ("-o pipefail", True),
+        ("-euo pipefail", True),
+        ("+O extglob", True),
+        ("/dev/stdin", True),
+        ("-c true", False),
+        ("-lc true", False),
+        ("run.sh", False),
+        ("-e run.sh", False),
+        ("-- run.sh", False),
+        ("--posix run.sh", False),
+        ("--rcfile rc run.sh", False),
+        ("-o pipefail run.sh", False),
+    ],
+)
+def test_a_shell_runs_its_standard_input_only_without_a_program(guard, arguments, reads):
+    words = ["sudo", "bash", *arguments.split()]
+    assert list(guard._stdin_shells(words)) == ([["sudo", "bash"]] if reads else [])
+
+
+@pytest.mark.parametrize(
+    ("words", "text"),
+    [
+        (["cat", "x"], ""),
+        (["echo"], "\n"),
+        (["echo", "a\\tb", "-e"], "a\\tb -e\n"),
+        (["echo", "-n", "-e", "a\\tb"], "a\tb\n"),
+        (["printf"], ""),
+        (["printf", "a\\n"], "a\n"),
+        (["printf", "--", "a"], "a"),
+        (["printf", "a", "ignored"], "a"),
+        (["printf", "%s\\n", "a", "b"], "a\nb\n"),
+        (["printf", "%s %s\\n", "a", "b", "c"], "a b\nc \n"),
+        (["printf", "%s", "a\\tb"], "a\\tb"),
+        (["printf", "%b", "a\\tb"], "a\tb"),
+        (["printf", "100%% %-5d", "7"], "100% 7"),
+        # `-v` stores the text and prints none of it.
+        (["printf", "-v", "line", "git diff"], "-v"),
+    ],
+)
+def test_the_text_a_printer_prints(guard, words, text):
+    assert guard._printed(words) == text
+
+
+def test_a_printf_that_repeats_past_the_limit_is_refused(guard, monkeypatch):
+    assert guard._MAX_PRINTED == 65536
+    monkeypatch.setattr(guard, "_MAX_PRINTED", 2)
+    assert guard._printed(["printf", "%s", "ab", "c"]) == "abc"
+    with pytest.raises(guard.Denied, match="too much to check"):
+        guard._printed(["printf", "%s", "abc", "d"])
+
+
 def test_the_guard_resolves_paths_against_the_working_directory(guard):
     """`cwd` from the hook payload is where a relative path starts."""
     assert guard.decide("pytest test_parsers.py", _ROOT / "tests") is None

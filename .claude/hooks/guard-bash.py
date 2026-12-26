@@ -138,6 +138,14 @@ a function defined in the string, with `eval` and `trap` texts read in place,
 and one on an `exec` that runs no command and so redirects the shell itself
 (#556). See `_check_redirected_groups`.
 
+A command need not be an argument either. A shell with no script runs what it
+reads on standard input, so `echo 'git diff --no-index a b' | bash`, the same
+through `printf`, and `bash <<< '...'` run git while the string holds only text
+(#565). Such text is checked as `bash -c` would run it. See
+`_check_fed_shells`; here-document bodies are read by `_decide_uncommented`.
+Text the string does not hold (a file, another program's output) cannot be read
+here.
+
 Nothing here reasons across Bash tool calls. A call does not inherit the
 previous call's environment (verified on Claude Code 2.1.267: `export X=1` in
 one call, `echo ${X:-UNSET}` in the next, prints UNSET), so the export rule is
@@ -161,6 +169,7 @@ import re
 import shlex
 import sys
 import time
+from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -2530,6 +2539,190 @@ def _check_redirected_groups(command: str) -> None:
         before += " " + " ".join(words)
 
 
+# The shells that run their standard input when nothing else names a program.
+_STDIN_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
+
+# One of those, by the end of its name, anywhere in a string.
+_SHELL_WORD_RE = re.compile(r"sh\b")
+
+# Such a shell and its arguments, joined by single spaces, when it runs its
+# standard input: options only (`-o`, `-O`, `--rcfile` and `--init-file` take a
+# value), or `-s`, or standard input named as the script. `-c` or a script file
+# is its program otherwise, and standard input is only data.
+_STDIN_SHELL_RE = re.compile(
+    r"\S+"
+    r"(?: --(?:rcfile|init-file) \S+"
+    r"| --(?!(?:rcfile|init-file) )[\w-]+"
+    r"| [-+][^\soOcs-]*[oO] \S+"
+    r"| [-+][^\soOcs-]+)*"
+    r"(?: -(?!-)(?=[^\sc]*s)[^\sc]+(?: .*)?"
+    r"|(?: --?)?(?: /dev/(?:stdin|fd/0)(?: .*)?)?)"
+)
+
+# Programs for which a shell's name is only a word: `grep bash`,
+# `gh pr create --label bash`, `shellcheck -s bash -`.
+_SHELL_NAME_IS_TEXT = _ARGUMENT_ONLY_PROGRAMS | {"gh", "git", "shellcheck"}
+
+_PRINTERS = frozenset({"echo", "printf"})
+_ECHO_FLAGS_RE = re.compile(r"-[neE]+")
+_CONVERSION_RE = re.compile(r"%(?:%|[-+ #0]*(?:[1-9][0-9]*)?(?:\.[0-9]*)?[A-Za-z])")
+
+# The most text a `printf` may print by repeating its format. A short command
+# can print more than fits in memory, and a hook that dies lets the command run.
+_MAX_PRINTED = 65536
+
+# What opens a group of commands, and the token that closes it.
+_CLOSED_BY = {
+    "(": ")",
+    "<(": ")",
+    ">(": ")",
+    "{": "}",
+    "if": "fi",
+    "while": "done",
+    "until": "done",
+    "for": "done",
+    "select": "done",
+    "case": "esac",
+}
+_PIPES = frozenset({"|", "|&"})
+
+
+def _pipelines(command: str) -> Iterator[list[list[str]]]:
+    """The simple commands of each outermost pipeline of `command`.
+
+    A group belongs to the pipeline it stands in, with every command inside
+    it: `{ echo a; echo b; } | sh` is one pipeline. Which command of a group
+    writes to which is not worked out, the over-refusing reading.
+    """
+    closers: list[str] = []
+    words: list[str] = []
+    commands = [words]
+    last = ""
+    for token in _group_tokens(command):
+        _spend()
+        # bash reads on past a newline after a `|`.
+        if last in _PIPES and not token.strip("\n"):
+            continue
+        last = token.strip("\n")
+        # A reserved word is one only where a command starts.
+        leading = all(word in _LEADING_KEYWORDS for word in words)
+        if token in _CLOSED_BY and (leading or "(" in token):
+            closers.append(_CLOSED_BY[token])
+        elif closers[-1:] == [token] and (leading or token == ")"):
+            closers.pop()
+        elif not _separates(token):
+            words.append(token)
+            continue
+        elif not closers and last not in _PIPES:
+            yield commands
+            commands = []
+        words = []
+        commands.append(words)
+    yield commands
+
+
+def _stdin_shells(words: list[str]) -> Iterator[list[str]]:
+    """For each shell in a simple command that runs its standard input, the
+    words up to its name: a program in front may start it (`sudo bash`)."""
+    if next(iter(words), "") in _SHELL_NAME_IS_TEXT:
+        return
+    for index, word in enumerate(words):
+        _spend()
+        if os.path.basename(word) in _STDIN_SHELLS and _STDIN_SHELL_RE.fullmatch(
+            " ".join(re.sub(r"\s", "_", each) for each in words[index:])
+        ):
+            yield [*words[:index], word]
+
+
+def _unescape(text: str) -> str:
+    """`text` with the backslash escapes `printf` and `echo -e` decode."""
+    return _ANSI_C_ESCAPE_RE.sub(_ansi_c_escape, text)
+
+
+def _printed(words: list[str]) -> str:
+    """The text an `echo` or `printf` in a simple command prints, or `""`.
+
+    `printf` prints its format with each conversion replaced by the next
+    argument, and starts the format again while arguments are left.
+    """
+    found = list(
+        itertools.dropwhile(lambda word: os.path.basename(word) not in _PRINTERS, words)
+    )
+    if not found:
+        return ""
+    name, *args = found
+    if os.path.basename(name) == "echo":
+        flags = list(itertools.takewhile(_ECHO_FLAGS_RE.fullmatch, args))
+        text = " ".join(args[len(flags) :])
+        return (_unescape(text) if "e" in "".join(flags) else text) + "\n"
+    template, *rest = list(itertools.dropwhile(lambda arg: arg == "--", args)) or [""]
+    template = _unescape(template)
+    values = deque(rest)
+
+    def convert(match: re.Match[str]) -> str:
+        if match.group() == "%%":
+            return "%"
+        value = values.popleft() if values else ""
+        return _unescape(value) if match.group().endswith("b") else value
+
+    printed = ""
+    while True:
+        _spend()
+        left = len(values)
+        printed += _CONVERSION_RE.sub(convert, template)
+        if not values or len(values) == left:
+            return printed
+        if len(printed) > _MAX_PRINTED:
+            raise Denied(
+                f"a `printf` in this command prints more than {_MAX_PRINTED} "
+                "characters by repeating its format, too much to check as text "
+                "a shell may run"
+            )
+
+
+def _check_fed_shells(command: str, directories: list[Path], moved: str | None) -> None:
+    """Refuse text fed to a shell as its program when it would be refused as
+    that shell's `-c` string (#565): what an `echo` or `printf` in the shell's
+    pipeline prints, and each here-string there.
+
+    `directories` are those the shell may be in. `moved` is a change made
+    somewhere in the string that a guarded command must not run after: the
+    loop in `_decide` sees `cd /tmp` in `echo '...' | (cd /tmp; bash)`, but no
+    guarded name in the `bash` after it.
+    """
+    if not _SHELL_WORD_RE.search(_SPELLING_RE.sub("", command)):
+        return
+    made = _made_before
+    for commands in _pipelines(command):
+        plain = [_command_words(words) for words in commands]
+        texts = [_printed(words) for words in plain]
+        for words in commands:
+            _, redirections = _split_redirections(words)
+            parts = (redirection.partition("<<<") for redirection in redirections)
+            texts += [f"{text}\n" for _, operator, text in parts if operator]
+        shells = [shell for words in plain for shell in _stdin_shells(words)]
+        # Each text, and all of them as the one script they make together.
+        for shell, text in itertools.product(shells, [*texts, "".join(texts)]):
+            _spend()
+            if not _names_guarded(text):
+                continue
+            if moved:
+                raise Denied(
+                    f"text fed to a shell names a guarded command, and `{moved}` in "
+                    "the same string may change the directory or environment that "
+                    "shell starts in. Run the command on its own"
+                )
+            try:
+                for directory in directories:
+                    _check_command([*shell, "-c", text], directory, made=made)
+            except Denied as exc:
+                raise Denied(
+                    "text fed to a shell on its standard input runs as though it "
+                    f"were typed, so it is checked as a `-c` string is: {exc}"
+                ) from None
+        made = made or not all(map(_makes_no_directory, plain))
+
+
 def _exec_operands(words: list[str]) -> list[str]:
     """The words of an `exec` after its options.
 
@@ -3095,6 +3288,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # After every simple command passed on its own, so a refusal there
         # keeps its own reason.
         _check_redirected_groups(command)
+        moved = left or changed or sourced or ("export" if exported else None)
+        _check_fed_shells(command, directories, moved)
     except Denied as exc:
         return str(exc)
     return None
