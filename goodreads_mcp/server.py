@@ -1158,6 +1158,33 @@ _SIMILAR_BLOCKED_NOTE = (
 )
 
 
+# Shared by the parsers of the Rails pages read while Goodreads blocks GraphQL
+# (#499, #505). A book's title link, on the author and editions pages:
+_RAILS_BOOK_LINK_RE = re.compile(
+    r'<a\b[^>]*\bclass="bookTitle"[^>]*\bhref="(/book/show/(\d+)[^"]*)"[^>]*>(.*?)</a>',
+    re.S,
+)
+# A later page is a live "next" link; the last page has a disabled <span>. On
+# the author, editions and lists pages:
+_RAILS_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
+
+
+def _rails_book_summary(book: dict[str, Any]) -> dict[str, Any]:
+    """Normalize the `book` props of a Rails page's React component (the
+    similar-books and series pages) to a compact summary."""
+    author = book.get("author") or {}
+    book_url = book.get("bookUrl")
+    return {
+        "book_id": _book_id(book.get("bookId")),
+        "title": book.get("bookTitleBare") or book.get("title"),
+        "author": author.get("name"),
+        "average_rating": parse_rating(book.get("avgRating")),
+        "ratings_count": book.get("ratingsCount"),
+        "cover": book.get("imageUrl"),
+        "url": BASE + book_url if book_url else None,
+    }
+
+
 def _similar_page_books(
     ids: dict[str, Any], limit: int
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -1188,19 +1215,7 @@ def _similar_page_books(
             if not bid or bid in seen or _book_id(book.get("workId")) == work_id:
                 continue
             seen.add(bid)
-            author = book.get("author") or {}
-            book_url = book.get("bookUrl")
-            books.append(
-                {
-                    "book_id": bid,
-                    "title": book.get("bookTitleBare") or book.get("title"),
-                    "author": author.get("name"),
-                    "average_rating": parse_rating(book.get("avgRating")),
-                    "ratings_count": book.get("ratingsCount"),
-                    "cover": book.get("imageUrl"),
-                    "url": BASE + book_url if book_url else None,
-                }
-            )
+            books.append(_rails_book_summary(book))
     want = _validate_discovery_limit(limit)
     return books[:want], len(books) > want
 
@@ -1264,10 +1279,6 @@ _AUTHOR_BLOCKED_NOTE = (
 _AUTHOR_ROW_RE = re.compile(
     r'<tr\b[^>]*\bitemtype="https?://schema\.org/Book"[^>]*>(.*?)</tr>', re.S
 )
-_AUTHOR_ROW_LINK_RE = re.compile(
-    r'<a\b[^>]*\bclass="bookTitle"[^>]*\bhref="(/book/show/(\d+)[^"]*)"[^>]*>(.*?)</a>',
-    re.S,
-)
 # The cover link's title attribute is the bare title, the one GraphQL gives;
 # the title link's text adds the series ("The Hunger Games (The Hunger Games, #1)").
 _AUTHOR_ROW_BARE_TITLE_RE = re.compile(r'<a title="([^"]*)" href="/book/show/')
@@ -1278,8 +1289,6 @@ _AUTHOR_ROW_RATING_RE = re.compile(
     r"([0-9.]+) avg rating\s*(?:&mdash;|\u2014)\s*([0-9,]+) ratings?\b"
 )
 _AUTHOR_ROW_COVER_RE = re.compile(r'<img\b[^>]*\bclass="bookCover"[^>]*\bsrc="([^"]+)"')
-# A later page is a live "next" link; the last page has a disabled <span>.
-_AUTHOR_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
 _AUTHOR_TOTAL_RE = re.compile(r"has ([0-9,]+) books? on Goodreads")
 
 
@@ -1306,7 +1315,7 @@ def _author_page_works(
     rows = _AUTHOR_ROW_RE.findall(page)
     works: list[dict[str, Any]] = []
     for row in rows:
-        link = _AUTHOR_ROW_LINK_RE.search(row)
+        link = _RAILS_BOOK_LINK_RE.search(row)
         if not link:
             continue
         href, legacy_id, label = link.groups()
@@ -1335,7 +1344,7 @@ def _author_page_works(
     if not works:
         raise ValueError(f"No works list on the author page {path!r}.")
     total = _AUTHOR_TOTAL_RE.search(page)
-    has_more = len(works) > want or bool(_AUTHOR_NEXT_PAGE_RE.search(page))
+    has_more = len(works) > want or bool(_RAILS_NEXT_PAGE_RE.search(page))
     return (
         works[:want],
         has_more,
@@ -1477,21 +1486,10 @@ def _series_page_books(
                 if isinstance(header, str)
                 else None
             )
-            author = book.get("author") or {}
-            book_url = book.get("bookUrl")
-            works.append(
-                {
-                    "book_id": _book_id(book.get("bookId")),
-                    "title": book.get("bookTitleBare") or book.get("title"),
-                    "author": author.get("name"),
-                    "average_rating": parse_rating(book.get("avgRating")),
-                    "ratings_count": book.get("ratingsCount"),
-                    "cover": book.get("imageUrl"),
-                    "url": BASE + book_url if book_url else None,
-                    "placement": placement,
-                    "is_primary": None,
-                }
-            )
+            summary = _rails_book_summary(book)
+            summary["placement"] = placement
+            summary["is_primary"] = None
+            works.append(summary)
     want = _validate_discovery_limit(limit)
     controls = gr.parse_react_props(page, "FullPagePaginationControls")
     total = controls[0].get("numWorks") if controls else None
@@ -1567,10 +1565,6 @@ _EDITIONS_BLOCKED_NOTE = (
 # markup: the exception AGENTS.md allows for this tool, `author_books` and
 # `book_lists` only. Each edition is an `elementList` block.
 _EDITION_SPLIT_RE = re.compile(r'<div class="elementList\b[^"]*">')
-_EDITION_LINK_RE = re.compile(
-    r'<a\b[^>]*\bclass="bookTitle"[^>]*\bhref="(/book/show/(\d+)[^"]*)"[^>]*>(.*?)</a>',
-    re.S,
-)
 _EDITION_COVER_RE = re.compile(
     r'<div class="leftAlignedImage"[^>]*>\s*<a\b[^>]*>\s*<img\b[^>]*\bsrc="([^"]+)"'
 )
@@ -1589,9 +1583,6 @@ _MONTHS = (
     "july", "august", "september", "october", "november", "december",
 )
 _EDITIONS_TOTAL_RE = re.compile(r"Showing\s+[\d,]+\s*-\s*[\d,]+\s+of\s+([\d,]+)")
-# Shared by the editions and lists page parsers. A later page is a live
-# "next" link; the last page has a disabled <span>.
-_RAILS_NEXT_PAGE_RE = re.compile(r'<a\b[^>]*\bclass="next_page"')
 
 
 def _edition_field(item: str, label: str) -> str | None:
@@ -1641,7 +1632,7 @@ def _editions_page_editions(
     page = gr.get(path, params={"per_page": want}).text
     editions: list[dict[str, Any]] = []
     for item in _EDITION_SPLIT_RE.split(page)[1:]:
-        link = _EDITION_LINK_RE.search(item)
+        link = _RAILS_BOOK_LINK_RE.search(item)
         if not link:
             continue
         href, legacy_id, label = link.groups()
