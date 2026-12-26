@@ -54,7 +54,7 @@ OUTSIDE = "outside"
 
 # SHA-256 of the canonical tests/fixtures/gate-refusal-corpus.json in
 # Danathar/atomic-image-builder. Copy the file from there; never edit it here.
-CANONICAL_SHA256 = "88c73beb7c412f0320d7d0ab5f5a2b755791c1debe42d57c9006d314d11a3645"
+CANONICAL_SHA256 = "2567db9c8f3231750bde2ba9d372cad557960b2432754b7c7a718a4efb820dcb"
 
 # The wrappers `.claude/hooks/guard-bash.py` refuses in front of a guarded
 # command whatever the wrapper's own options are (its `_WRAPPERS`). The

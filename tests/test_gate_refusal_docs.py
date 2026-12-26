@@ -57,6 +57,7 @@ CLASS_KEYWORDS: dict[str, tuple[str, ...]] = {
     "plain-file read": ("plain file", "--no-index"),
     "redirection": ("redirection",),
     "shell expansion": ("brace", "substitution", "`~`"),
+    "shell standard input": ("standard input", "printf 'git log", "here-string", "bash <<'EOF'"),
     "unlisted program": ("setarch",),
     "wrapper": ("wrapper", "flock", "xargs"),
     "write through git": ("--output=",),
