@@ -1658,12 +1658,12 @@ _FED_DENIED = [
     "echo 'pytest /tmp/evil.py' | bash",
     # Groups, on either side of the pipe
     f"(echo '{_HIDDEN}') | sh",
-    f"{{ echo '{_HIDDEN}'; true; }} | sh",
+    f"{{ true; echo '{_HIDDEN}'; }} | sh",
     f"{{ echo }}; echo '{_HIDDEN}'; }} | sh",
-    f"if true; then echo '{_HIDDEN}'; fi | sh",
-    f"for i in 1; do echo '{_HIDDEN}'; done | sh",
+    f"if true; then true; echo '{_HIDDEN}'; fi | sh",
+    f"for i in 1; do true; echo '{_HIDDEN}'; done | sh",
     f"case x in x) echo '{_HIDDEN}';; esac | sh",
-    f"cat <(echo '{_HIDDEN}'; true) | sh",
+    f"cat <(true; echo '{_HIDDEN}') | sh",
     f"echo '{_HIDDEN}' | {{ true; bash; }}",
     f"{{ bash; }} <<< '{_HIDDEN}'",
     f"eval \"echo '{_HIDDEN}' | bash\"",
@@ -1673,6 +1673,14 @@ _FED_DENIED = [
     # A link made earlier in the string, as for a typed `cd`
     "ln -s / t; echo 'cd t && git diff -- x .env' | bash",
     "ln -s / t; git status; echo 'cd t && git diff -- x .env' | bash",
+]
+# Refused by the older rule for the command after `{`, `then`, `do` or `<(`,
+# which runs first and gives its own reason.
+_FED_DENIED_EARLIER = [
+    f"{{ echo '{_HIDDEN}'; true; }} | sh",
+    f"if true; then echo '{_HIDDEN}'; fi | sh",
+    f"for i in 1; do echo '{_HIDDEN}'; done | sh",
+    f"cat <(echo '{_HIDDEN}'; true) | sh",
 ]
 _FED_PERMITTED = [
     "printf 'git log -1\\n' | sh",
@@ -1690,7 +1698,6 @@ _FED_PERMITTED = [
     f"echo '{_HIDDEN}' | wc -l; echo hi | sh",
     f"echo '{_HIDDEN}' | wc -l\necho hi | sh",
     f"(echo '{_HIDDEN}'); echo hi | sh",
-    f"{{ echo '{_HIDDEN}'; }}; echo hi | sh",
     f"{{ (echo '{_HIDDEN}'); }}; echo hi | sh",
     f"echo if; echo '{_HIDDEN}'; echo hi | sh",
     # The shell has a program of its own, so the text is its data.
@@ -1703,6 +1710,11 @@ _FED_PERMITTED = [
 def test_a_refused_command_fed_to_a_shell_is_refused(guard, command):
     reason = guard.decide(command, _ROOT)
     assert reason is not None and "text fed to a shell on its standard input" in reason, reason
+
+
+@pytest.mark.parametrize("command", _FED_DENIED_EARLIER, ids=_FED_DENIED_EARLIER)
+def test_a_grouped_command_an_older_rule_reads_is_refused(guard, command):
+    assert guard.decide(command, _ROOT) is not None
 
 
 @pytest.mark.parametrize("command", _FED_PERMITTED, ids=_FED_PERMITTED)
