@@ -156,7 +156,30 @@ def test_annotations_are_not_mutated():
 def test_the_rest_of_the_line_is_kept_as_written():
     source = "y = {'k': 1}  # one\n"
     nows = {m.now for m in mc.mutants("x.py", source, {1})}
-    assert nows == {"y = {'k': 2}  # one", "y = {'k': 0}  # one"}
+    assert nows == {
+        "y = {'k': 2}  # one",
+        "y = {'k': 0}  # one",
+        "y = {'k_MUTANT': 1}  # one",
+    }
+
+
+def test_each_string_a_set_or_a_dict_is_searched_for_is_renamed():
+    source = """\
+SHELLS = frozenset({"sh", "bash"})
+CLOSED_BY = {
+    "(": ")",
+    "while": "done",
+}
+WORDS = ["a", ("b", "c"), f("d")]
+"""
+    found = mc.mutants("x.py", source, range(1, 7))
+    assert {(m.line, m.now) for m in found} == {
+        (1, """SHELLS = frozenset({'sh_MUTANT', "bash"})"""),
+        (1, """SHELLS = frozenset({"sh", 'bash_MUTANT'})"""),
+        (3, """'(_MUTANT': ")","""),
+        (4, """'while_MUTANT': "done","""),
+    }
+    assert {m.kind for m in found} == {"entry renamed"}
 
 
 def test_zero_moved_down_is_minus_one():

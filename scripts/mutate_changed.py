@@ -18,10 +18,11 @@ follows the size of the change:
    swapped, `and`/`or` swapped, one operand of a boolean operator dropped,
    `not` dropped, an integer moved by one, `True`/`False` flipped, an `if` or
    `while` test forced to `True` or `False`, `continue`/`break` replaced by
-   `pass`, and `return x` replaced by `return None`. Only the mutated node's
-   own text on its line is replaced, and the result must parse to exactly the
-   tree the mutation describes, so a mutant never differs in more than the
-   one place it says.
+   `pass`, `return x` replaced by `return None`, and a string in a set or a
+   string key of a dict renamed, so a lookup no longer finds that entry. Only
+   the mutated node's own text on its line is replaced, and the result must
+   parse to exactly the tree the mutation describes, so a mutant never differs
+   in more than the one place it says.
 3. Each mutant is written over the file in place, the test files that load
    that file are run with `python -B -m pytest -x -q`, and the original bytes
    are written back, always: on success, on failure, on a timeout and on
@@ -191,11 +192,21 @@ def _alternatives(node: ast.AST, parent: ast.AST | None) -> Iterator[tuple[str, 
     elif isinstance(node, ast.Return) and node.value is not None:
         if not (isinstance(node.value, ast.Constant) and node.value.value is None):
             yield "return None", ast.Return(value=ast.Constant(value=None))
+    elif isinstance(node, ast.Constant) and type(node.value) is str and _is_entry(node, parent):
+        # Renamed, not removed: an entry alone on its line would leave a blank one.
+        yield "entry renamed", ast.Constant(value=node.value + "_MUTANT")
     # A forced test replaces the `if`/`while` test expression, not the statement.
     if parent is not None and isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is node:
         for value in (True, False):
             if not (isinstance(node, ast.Constant) and node.value is value):
                 yield f"{type(parent).__name__} test forced {value}", ast.Constant(value=value)
+
+
+def _is_entry(node: ast.AST, parent: ast.AST | None) -> bool:
+    """Whether `node` is what a lookup in a set or dict literal matches."""
+    if isinstance(parent, ast.Set):
+        return True
+    return isinstance(parent, ast.Dict) and any(key is node for key in parent.keys)
 
 
 def _int(value: int) -> ast.expr:
