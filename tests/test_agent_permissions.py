@@ -1663,7 +1663,11 @@ _FED_DENIED = [
     f"if true; then true; echo '{_HIDDEN}'; fi | sh",
     f"for i in 1; do true; echo '{_HIDDEN}'; done | sh",
     f"case x in x) echo '{_HIDDEN}';; esac | sh",
+    f"while true; do true; echo '{_HIDDEN}'; done | sh",
+    f"until false; do true; echo '{_HIDDEN}'; done | sh",
+    f"select x in a; do true; echo '{_HIDDEN}'; done | sh",
     f"cat <(true; echo '{_HIDDEN}') | sh",
+    f"echo '{_HIDDEN}' | tee >(true; bash)",
     f"echo '{_HIDDEN}' | {{ true; bash; }}",
     f"{{ bash; }} <<< '{_HIDDEN}'",
     f"eval \"echo '{_HIDDEN}' | bash\"",
@@ -1693,6 +1697,8 @@ _FED_PERMITTED = [
     # No shell reads the text.
     f"echo '{_HIDDEN}' | tee notes.txt",
     f"echo '{_HIDDEN}' | grep bash",
+    "echo '/usr/bin/git log -1' | git log --author bash",
+    f"echo '{_HIDDEN}' | shellcheck -s bash -",
     f"gh pr create --label bash --body-file - <<< '{_HIDDEN}'",
     f"echo '{_HIDDEN}'; bash",
     f"echo '{_HIDDEN}' | wc -l; echo hi | sh",
@@ -1709,6 +1715,12 @@ _FED_PERMITTED = [
 @pytest.mark.parametrize("command", _FED_DENIED, ids=_FED_DENIED)
 def test_a_refused_command_fed_to_a_shell_is_refused(guard, command):
     reason = guard.decide(command, _ROOT)
+    assert reason is not None and "text fed to a shell on its standard input" in reason, reason
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "dash", "ash", "ksh", "zsh"])
+def test_text_fed_to_each_shell_is_refused(guard, shell):
+    reason = guard.decide(f"echo '{_HIDDEN}' | {shell}", _ROOT)
     assert reason is not None and "text fed to a shell on its standard input" in reason, reason
 
 
@@ -1748,10 +1760,14 @@ def test_a_change_right_before_the_shell_refuses_the_text(guard, command, change
         ("-es one two", True),
         ("--norc", True),
         ("--rcfile rc", True),
+        ("--init-file rc", True),
+        ("+e", True),
         ("-o pipefail", True),
         ("-euo pipefail", True),
         ("+O extglob", True),
         ("/dev/stdin", True),
+        ("/dev/stdin one", True),
+        ("/dev/fd/0", True),
         ("-c true", False),
         ("-lc true", False),
         ("run.sh", False),
@@ -1759,6 +1775,7 @@ def test_a_change_right_before_the_shell_refuses_the_text(guard, command, change
         ("-- run.sh", False),
         ("--posix run.sh", False),
         ("--rcfile rc run.sh", False),
+        ("--init-file rc run.sh", False),
         ("-o pipefail run.sh", False),
     ],
 )
@@ -1774,6 +1791,7 @@ def test_a_shell_runs_its_standard_input_only_without_a_program(guard, arguments
         (["echo"], "\n"),
         (["echo", "a\\tb", "-e"], "a\\tb -e\n"),
         (["echo", "-n", "-e", "a\\tb"], "a\tb\n"),
+        (["echo", "-E", "a\\tb"], "a\\tb\n"),
         (["printf"], ""),
         (["printf", "a\\n"], "a\n"),
         (["printf", "--", "a"], "a"),
@@ -1783,6 +1801,7 @@ def test_a_shell_runs_its_standard_input_only_without_a_program(guard, arguments
         (["printf", "%s", "a\\tb"], "a\\tb"),
         (["printf", "%b", "a\\tb"], "a\tb"),
         (["printf", "100%% %-5d", "7"], "100% 7"),
+        (["printf", "%+d %.2f", "7", "1"], "7 1"),
         # `-v` stores the text and prints none of it.
         (["printf", "-v", "line", "git diff"], "-v"),
     ],
