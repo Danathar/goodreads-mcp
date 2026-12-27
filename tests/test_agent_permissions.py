@@ -1958,6 +1958,9 @@ def test_a_command_too_slow_to_check_is_refused(guard, monkeypatch):
     here so the test stays fast.
     """
     slow = "true '-" + "a" * 3000 + "cgit log " + "y " * 3000 + "'"
+    # The control asks about the command, not the machine: under the real budget
+    # it needs seconds, and a busy host pushes it over (#570).
+    monkeypatch.setattr(guard, "_BUDGET_SECONDS", 600)
     assert guard.decide(slow, _ROOT) is None, "the slow command alone is not refused"
 
     monkeypatch.setattr(guard, "_BUDGET_SECONDS", 0.05)
