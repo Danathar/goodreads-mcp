@@ -1955,10 +1955,13 @@ def test_a_command_too_slow_to_check_is_refused(guard, monkeypatch):
     guard. Each letter of a short-option cluster starts a command string the
     guard decides in full, so this one costs the square of its length; at full
     size (about 54 KB) it outlasted the 10-second timeout. The budget is shrunk
-    here so the test stays fast.
+    here so the test stays fast. The control has no budget, so that a busy
+    machine cannot fail it.
     """
     slow = "true '-" + "a" * 3000 + "cgit log " + "y " * 3000 + "'"
-    assert guard.decide(slow, _ROOT) is None, "the slow command alone is not refused"
+    with monkeypatch.context() as unlimited:
+        unlimited.setattr(guard, "_BUDGET_SECONDS", float("inf"))
+        assert guard.decide(slow, _ROOT) is None, "the slow command alone is not refused"
 
     monkeypatch.setattr(guard, "_BUDGET_SECONDS", 0.05)
     reason = guard.decide(slow + "; git diff --no-index /dev/null .env", _ROOT)
