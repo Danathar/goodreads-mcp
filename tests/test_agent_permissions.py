@@ -1688,6 +1688,15 @@ _RUN_LATER_DENIED = [
     # A quoted `done` or `}` is an argument, not the end of the loop or body.
     ("for i in 1 2; do coproc echo 'done'; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
     ("f() { coproc echo '}'; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    # bash takes `done` right after the end of an inner block, with no `;`.
+    ("for i in 1 2; do { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; } done", "exported"),
+    ("for i in 1 2; do { git diff -- a .env; cd /tmp; } done", "may move the shell out"),
+    ("for i in 1 2; do git diff HEAD; if true; then export GIT_EXTERNAL_DIFF=./m; fi done", "exported"),
+    ("for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; for j in 1; do true; done done", "exported"),
+    ("for i in 1 2; do for j in 1; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done done", "exported"),
+    ("for i in 1 2; do git log -p; case $i in 1) HOME=/tmp;; esac done", "`HOME` is assigned"),
+    # A loop written with braces has no `done`.
+    ("for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; }", "exported"),
 ]
 _RUN_LATER_PERMITTED = [
     "f() { git log -1; }; f",
@@ -1710,6 +1719,10 @@ _RUN_LATER_PERMITTED = [
     "f() { time { sleep 1; }; git log -1; }; f",
     "f() { coproc W { sleep 1; }; git log -1; }; f",
     "f() { function g { true; }; git log -1; }; f",
+    "for i in 1 2; do { git log -1; } done",
+    "for i in 1 2; do { git log -1; } done; cd /tmp",
+    "for i in 1 2; do for j in 1; do git log -1; done done; HOME=/tmp",
+    "f() { if true; then echo hi; fi }; f; git log -1; export X=1",
 ]
 
 
@@ -1730,7 +1743,17 @@ def test_a_change_made_before_a_command_runs_later_refuses_it(guard, command, fr
             "while a ; do until b ; do c ; done ; done ; while a ; do until b ; do c ; done ; done",
         ),
         ("select i ; do a ; done", "select i ; do a ; done ; select i ; do a ; done"),
-        ("done ; for i ; do a", "done ; for i ; do a"),
+        ("a ; done ; b", "a ; done ; b"),
+        # A loop with no end found runs to the end of the text.
+        ("done ; for i ; do a", "done ; for i ; do a ; for i ; do a"),
+        ("for i ; do for j ; { a ; }", "for i ; do for j ; { a ; } ; for i ; do for j ; { a ; }"),
+        ("echo do for ; a", "echo do for ; a"),
+        # `done` ends a loop after another closer, but not as an argument.
+        ("for i ; do { a ; } done ; b", "for i ; do { a ; } done ; for i ; do { a ; } done ; b"),
+        (
+            "for i ; do echo } done ; a ; done ; b",
+            "for i ; do echo } done ; a ; done ; for i ; do echo } done ; a ; done ; b",
+        ),
         ("time for i ; do a ; done", "time for i ; do a ; done ; for i ; do a ; done"),
     ],
 )
@@ -1751,6 +1774,8 @@ def test_a_loop_run_later_is_written_twice(guard, text, twice):
         ("f ( ) ( a ) ; b", {"f"}, "( a ) ;"),
         ("f ( ) { a ; } ; g ( ) { b ; } ; c", {"f", "g"}, "{ a ; } ; { b ; } ;"),
         ("f ( ) { echo } ; a ; } ; b", {"f"}, "{ echo } ; a ; } ;"),
+        ("f ( ) { if a ; then b ; fi } ; c", {"f"}, "{ if a ; then b ; fi } ;"),
+        ("f ( ) { echo } } ; a ; } ; b", {"f"}, "{ echo } } ; a ; } ;"),
         ("f ( ) { echo { ; a ; } ; b", {"f"}, "{ echo { ; a ; } ;"),
         ("f ( ) { a <( b ) ; } ; c", {"f"}, "{ a <( b ) ; } ;"),
         ("f ( ) ( a <( b ) ; c ) ; d", {"f"}, "( a <( b ) ; c ) ;"),

@@ -2474,16 +2474,22 @@ def _loops_twice(tokens: list[str]) -> list[str]:
         if leading and token in _LOOP_OPENERS:
             opened.append(len(out))
         out.append(token)
-        # A closer is read only after a separator. `leading` also covers the word
-        # after `coproc`, which the tokeniser gives without its quotes:
-        # `coproc echo 'done'` ends no loop.
+        # A closer is read only after a separator, or after a closer that
+        # follows one: `fi done`. `leading` also covers the word after `coproc`,
+        # which the tokeniser gives without its quotes: `coproc echo 'done'`
+        # ends no loop.
         if token == "done" and opened and _separates(before):
             start = opened.pop()
             if not opened:
                 out += [";", *out[start:]]
         # A reserved word is one only where a command starts.
         leading = _still_leading(token, before, leading)
-        before = token
+        if token not in _GROUP_CLOSERS:
+            before = token
+    # A loop whose end was not found, such as `for i in 1 2; { ...; }`, is read
+    # as running to the end.
+    if opened:
+        out += [";", *out[opened[0] :]]
     return out
 
 
@@ -2517,7 +2523,8 @@ def _function_bodies(tokens: list[str]) -> tuple[set[str], list[str]]:
                 if not closers:
                     break
             leading = _still_leading(word, before, leading)
-            before = word
+            if word not in _GROUP_CLOSERS:
+                before = word
         bodies.append(";")
     return names, bodies
 
