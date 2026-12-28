@@ -1695,6 +1695,11 @@ _RUN_LATER_DENIED = [
     ("for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; for j in 1; do true; done done", "exported"),
     ("for i in 1 2; do for j in 1; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done done", "exported"),
     ("for i in 1 2; do git log -p; case $i in 1) HOME=/tmp;; esac done", "`HOME` is assigned"),
+    # A setting on the call, with words around it that do not hide the call.
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m command eval f", "exported"),
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m builtin eval f", "exported"),
+    ("f() { git diff HEAD; }; time -- GIT_EXTERNAL_DIFF=./m f", "exported"),
+    ("f() { git diff HEAD; }; coproc GIT_EXTERNAL_DIFF=./m f", "exported"),
     # A loop written with braces has no `done`.
     ("for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; }", "exported"),
     # `then` and `do` follow `}` and `]]` with no `;`.

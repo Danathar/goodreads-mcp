@@ -2566,9 +2566,11 @@ def _sets_for_a_call(words: list[str], functions: set[str]) -> bool:
     function: `GIT_EXTERNAL_DIFF=prog f` hands it to every command in f. A
     name with a `$` in it may be a function's, and an `eval` may call one."""
     # `time -p X=1 f` times the call with the setting in place.
-    words = list(itertools.dropwhile(lambda word: word in ("time", "-p"), words))
+    # So does `time -- X=1 f` or `coproc X=1 f`, and `X=1 command eval f` calls
+    # f through the words in front of the name.
+    words = list(itertools.dropwhile(lambda word: word in _BEFORE_A_COMMAND, words))
     settings = list(itertools.takewhile(_ASSIGNMENT_RE.match, words))
-    name = "".join(words[len(settings) : len(settings) + 1])
+    name = "".join(_command_words(words[len(settings) :])[:1])
     called = name in functions or name == "eval" or "$" in name
     return bool(functions) and called and any(
         _ASSIGNMENT_RE.match(word).group(1) not in SAFE_ENV for word in settings
