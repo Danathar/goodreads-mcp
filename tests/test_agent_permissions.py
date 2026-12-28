@@ -1706,6 +1706,15 @@ _RUN_LATER_DENIED = [
     ("for i in 1 2; do if { true; } then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
     ("for i in 1 2; do if [[ -n x ]] then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
     ("while { true; } do for j in 1; do true; done; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    # A `trap` text that makes the change and then calls a function, or that
+    # runs more than once.
+    ("f() { git diff -- a .env; }; trap 'cd /tmp; f' EXIT", "may move the shell out"),
+    ("f() { git diff HEAD; }; trap 'export GIT_EXTERNAL_DIFF=./m; f' EXIT", "exported"),
+    ("f() { git diff HEAD; }; trap 'GIT_EXTERNAL_DIFF=./m f' EXIT", "front of the call"),
+    ("trap 'git diff HEAD; export GIT_EXTERNAL_DIFF=./m' DEBUG; true; true", "exported"),
+    # A `case` label spelled `done` does not end the loop.
+    ("for i in 1 2; do case $i in 3) true;; done) true;; esac; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("for i in 1 2; do case $i in 3) true;; done|x) true;; esac; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
 ]
 _RUN_LATER_PERMITTED = [
     "f() { git log -1; }; f",
@@ -1732,6 +1741,12 @@ _RUN_LATER_PERMITTED = [
     "for i in 1 2; do { git log -1; } done; cd /tmp",
     "for i in 1 2; do for j in 1; do git log -1; done done; HOME=/tmp",
     "f() { if true; then echo hi; fi }; f; git log -1; export X=1",
+    "f() { git log -1; }; trap f EXIT",
+    "f() { git log -1; }; trap 'echo bye; f' EXIT",
+    "f() { git log -1; }; trap 'NO_COLOR=1 f' EXIT",
+    "git log -1; f() { echo hi; }; trap 'export FOO=1; f' EXIT",
+    "for i in 1 2; do case $i in done) true;; esac; git log -1; done",
+    "(for i in 1 2; do git log -1; done); HOME=/tmp",
 ]
 
 
@@ -1764,10 +1779,45 @@ def test_a_change_made_before_a_command_runs_later_refuses_it(guard, command, fr
             "for i ; do echo } done ; a ; done ; for i ; do echo } done ; a ; done ; b",
         ),
         ("time for i ; do a ; done", "time for i ; do a ; done ; for i ; do a ; done"),
+        # A `case` label spelled `done` ends no loop; a `done` before the `)` of
+        # a subshell does.
+        (
+            "for i ; do case i in done ) a ;; esac ; b ; done ; c",
+            "for i ; do case i in done ) a ;; esac ; b ; done"
+            " ; for i ; do case i in done ) a ;; esac ; b ; done ; c",
+        ),
+        (
+            "for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done ; e",
+            "for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done"
+            " ; for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done ; e",
+        ),
+        ("( for i ; do a ; done ) ; b", "( for i ; do a ; done ; for i ; do a ; done ) ; b"),
+        (
+            "for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done ; c",
+            "for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done"
+            " ; for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done ; c",
+        ),
     ],
 )
 def test_a_loop_run_later_is_written_twice(guard, text, twice):
     assert guard._loops_twice(text.split(" ")) == twice.split(" ")
+
+
+@pytest.mark.parametrize(
+    "text, label",
+    [
+        ("done ) a", True),
+        ("done );; a", True),
+        ("done | x ) a", True),
+        ("done | x | y ) a", True),
+        ("done", False),
+        ("done ; )", False),
+        ("done | x ; )", False),
+        ("done | x", False),
+    ],
+)
+def test_a_case_label_is_told_from_the_end_of_a_loop(guard, text, label):
+    assert guard._is_case_label(text.split(" "), 0) is label
 
 
 @pytest.mark.parametrize(

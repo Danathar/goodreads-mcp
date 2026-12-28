@@ -278,8 +278,10 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   and a loop's body can run after a change written below them, so each is
   checked again with those changes made: `f() { git diff HEAD; }; export
   GIT_EXTERNAL_DIFF=prog; f` is refused, and so is `GIT_EXTERNAL_DIFF=prog f`,
-  or a `cd /tmp` before the call. Where the function is called is not worked
-  out, so a change written after its last call is refused too.
+  or a `cd /tmp` before the call. A change made in a `trap` text counts for the
+  functions too: `f() { git diff HEAD; }; trap 'cd /tmp; f' EXIT` is refused.
+  Where the function is called is not worked out, so a change written after its
+  last call is refused too.
 - **here-document**: a here-document is a redirection, so one on a guarded
   command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
   first reading treats the body as command text, so harmless text there can be

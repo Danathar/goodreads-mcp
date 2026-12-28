@@ -2471,6 +2471,16 @@ def _still_leading(token: str, before: str, leading: bool) -> bool:
     )
 
 
+def _is_case_label(tokens: list[str], index: int) -> bool:
+    """Whether the word at `index` reads as the label of a `case` branch:
+    `done)` or `done|x)`."""
+    end = index + 1
+    while tokens[end : end + 1] == ["|"]:
+        _spend()
+        end += 2
+    return any(token.startswith(")") for token in tokens[end : end + 1])
+
+
 def _loops_twice(tokens: list[str]) -> list[str]:
     """`tokens` with each outermost loop written twice, since a change made in
     a loop's body reaches the commands before it on the next pass:
@@ -2480,7 +2490,7 @@ def _loops_twice(tokens: list[str]) -> list[str]:
     opened: list[int] = []
     leading = True
     before = ""
-    for token in tokens:
+    for index, token in enumerate(tokens):
         _spend()
         if leading and token in _LOOP_OPENERS:
             opened.append(len(out))
@@ -2488,8 +2498,10 @@ def _loops_twice(tokens: list[str]) -> list[str]:
         # A closer is read only after a separator, or after a closer that
         # follows one: `fi done`. `leading` also covers the word after `coproc`,
         # which the tokeniser gives without its quotes: `coproc echo 'done'`
-        # ends no loop.
+        # ends no loop. Nor does a `case` label in the loop: `done) true;;`.
         if token == "done" and opened and _separates(before):
+            if "case" in out[opened[-1] :] and _is_case_label(tokens, index):
+                continue
             start = opened.pop()
             if not opened:
                 out += [";", *out[start:]]
@@ -2550,14 +2562,16 @@ def _run_later(command: str) -> tuple[set[str], list[str]]:
 
     Where a function is called is not worked out, so its body counts as run at
     the end of the string, after every change made there, the over-refusing
-    reading. Nothing is returned when none of them names a guarded command.
+    reading. A `trap` text may make a change and then call a function, and may
+    run more than once, so each is read before the bodies and again after them.
+    Nothing is returned when none of them names a guarded command.
     """
     # A string that holds neither is not read a second time (#410).
     if not _RUN_LATER_RE.search(command):
         return set(), []
     trapped: list[str] = []
     names, bodies = _function_bodies(_group_tokens(command, trapped))
-    later = bodies + trapped
+    later = trapped + bodies + trapped
     return (names, later) if _names_guarded(" ".join(later)) else (set(), [])
 
 
