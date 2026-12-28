@@ -2455,8 +2455,19 @@ _BEFORE_A_NAME = frozenset({"coproc", "function"})
 def _still_leading(token: str, before: str, leading: bool) -> bool:
     """Whether a command may start after `token`. `before` is the token in
     front of it, and `leading` whether a command could start at `token`."""
-    return _separates(token) or (
-        leading and (token in _BEFORE_A_COMMAND or before in _BEFORE_A_NAME)
+    # `then` and `do` need no `;` after `]]` or a group closer:
+    # `if { true; } then`.
+    return (
+        _separates(token)
+        or token == "]]"
+        or (
+            leading
+            and (
+                token in _BEFORE_A_COMMAND
+                or token in _GROUP_CLOSERS
+                or before in _BEFORE_A_NAME
+            )
+        )
     )
 
 

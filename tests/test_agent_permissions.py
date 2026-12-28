@@ -1697,6 +1697,10 @@ _RUN_LATER_DENIED = [
     ("for i in 1 2; do git log -p; case $i in 1) HOME=/tmp;; esac done", "`HOME` is assigned"),
     # A loop written with braces has no `done`.
     ("for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; }", "exported"),
+    # `then` and `do` follow `}` and `]]` with no `;`.
+    ("for i in 1 2; do if { true; } then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("for i in 1 2; do if [[ -n x ]] then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("while { true; } do for j in 1; do true; done; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
 ]
 _RUN_LATER_PERMITTED = [
     "f() { git log -1; }; f",
