@@ -1685,6 +1685,9 @@ _RUN_LATER_DENIED = [
     ("f() { coproc { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
     ("f() { coproc W { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
     ("f() { function g { true; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    # A quoted `done` or `}` is an argument, not the end of the loop or body.
+    ("for i in 1 2; do coproc echo 'done'; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("f() { coproc echo '}'; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
 ]
 _RUN_LATER_PERMITTED = [
     "f() { git log -1; }; f",

@@ -2474,7 +2474,10 @@ def _loops_twice(tokens: list[str]) -> list[str]:
         if leading and token in _LOOP_OPENERS:
             opened.append(len(out))
         out.append(token)
-        if leading and token == "done" and opened:
+        # A closer is read only after a separator. `leading` also covers the word
+        # after `coproc`, which the tokeniser gives without its quotes:
+        # `coproc echo 'done'` ends no loop.
+        if token == "done" and opened and _separates(before):
             start = opened.pop()
             if not opened:
                 out += [";", *out[start:]]
@@ -2508,7 +2511,8 @@ def _function_bodies(tokens: list[str]) -> tuple[set[str], list[str]]:
             bodies.append(word)
             if word in _CLOSED_BY and (leading or "(" in word):
                 closers.append(_CLOSED_BY[word])
-            elif closers[-1:] == [word] and (leading or word == ")"):
+            # As in `_loops_twice`: `coproc echo '}'` closes no group.
+            elif closers[-1:] == [word] and (word == ")" or _separates(before)):
                 closers.pop()
                 if not closers:
                     break
