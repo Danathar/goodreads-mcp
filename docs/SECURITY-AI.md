@@ -274,7 +274,14 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   refused like `unshare`.
 - **environment**: an assignment that changes what a guarded command runs, such
   as `GIT_EXTERNAL_DIFF=prog git diff HEAD~1 HEAD`, is refused, and so is the
-  same name exported earlier in the string.
+  same name exported earlier in the string. A function's body, a `trap` text
+  and a loop's body can run after a change written below them, so each is
+  checked again with those changes made: `f() { git diff HEAD; }; export
+  GIT_EXTERNAL_DIFF=prog; f` is refused, and so is `GIT_EXTERNAL_DIFF=prog f`,
+  or a `cd /tmp` before the call. A change made in a `trap` text counts for the
+  functions too: `f() { git diff HEAD; }; trap 'cd /tmp; f' EXIT` is refused.
+  Where the function is called is not worked out, so a change written after its
+  last call is refused too.
 - **here-document**: a here-document is a redirection, so one on a guarded
   command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
   first reading treats the body as command text, so harmless text there can be
@@ -318,7 +325,9 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
 - **shell standard input**: a shell with no script and no `-c` runs its
   standard input, so the text an `echo` or `printf` in its pipeline prints
   (`printf 'git log --output=x\n' | sh`) and a here-string
-  (`bash <<< '...'`) are checked as its `-c` string would be. The body of a
+  (`bash <<< '...'`) are checked as its `-c` string would be. `source` and `.`
+  reading `/dev/stdin` run that text too, and there any text that names `git` or
+  `pytest` is refused. The body of a
   here-document (`bash <<'EOF'`) is checked as a script. Harmless text passes
   (`printf 'git log -1\n' | sh`). Text the string does not hold, such as a
   file or another program's output, cannot be checked.

@@ -1632,6 +1632,266 @@ def test_the_guard_stays_silent_on(guard, command: str):
     assert guard.decide(command, _ROOT) is None
 
 
+# A command that runs later than it is written (#572) meets every change made in
+# between: a function's body, a `trap` text, and a loop's body on its next pass.
+_RUN_LATER_DENIED = [
+    ("f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("function f { git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("function f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("function f () ( git diff HEAD ); export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f()\n{\ngit diff HEAD\n}\nexport GIT_EXTERNAL_DIFF=./m\nf", "exported earlier"),
+    ("f() ( git diff HEAD ); export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() if true; then git diff HEAD; fi; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() { { true; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() { (true); git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() { echo }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() { if if true; then true; fi; then true; fi; git diff HEAD; }; export X=1; f", "exported"),
+    ("g() { true; }; f() { git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("eval 'f() { git diff HEAD; }'; export GIT_EXTERNAL_DIFF=./m; f", "exported earlier"),
+    ("f() { git log -p; }; unset GIT_CONFIG_COUNT; f", "GIT_CONFIG_COUNT"),
+    ("f() { git log -p; }; HOME=/tmp; f", "`HOME` is assigned"),
+    ("f() { git log -p; }; . ./x; f", "earlier in this string runs a file"),
+    ("f() { git diff -- a .env; }; cd /tmp; f", "may move the shell out"),
+    ("f() { pytest -q; }; cd /tmp; f", "may move the shell out"),
+    # A setting on the call reaches every command in the body.
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m f", "front of the call of a function"),
+    ("f() { git diff HEAD; }; NO_COLOR=1 GIT_EXTERNAL_DIFF=./m f", "front of the call"),
+    ("f() { git diff HEAD; }; time -p GIT_EXTERNAL_DIFF=./m f", "front of the call"),
+    ("f() { git diff HEAD; }; g=f; GIT_EXTERNAL_DIFF=./m $g", "front of the call"),
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m $1", "front of the call"),
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m eval f", "front of the call"),
+    ("trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=./m", "exported earlier"),
+    ("trap -- 'git diff -- a .env' EXIT; cd /tmp", "may move the shell out"),
+    ("trap 'true; git log -p' EXIT; trap 'git log -p' INT; HOME=/tmp", "`HOME` is assigned"),
+    ("eval \"trap 'git diff HEAD' EXIT\"; export GIT_EXTERNAL_DIFF=./m", "exported earlier"),
+    ("for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported earlier"),
+    ("for i in 1 2; do git diff -- a .env; cd /tmp; done", "may move the shell out"),
+    ("while git diff HEAD; do export GIT_EXTERNAL_DIFF=./m; done", "exported earlier"),
+    ("until git diff HEAD; do export GIT_EXTERNAL_DIFF=./m; done", "exported earlier"),
+    ("if true; then for i in 1 2; do git log -p; HOME=/tmp; done; fi", "`HOME` is assigned"),
+    ("for i in 1; do for j in 1; do git log -p; done; HOME=/tmp; done", "`HOME` is assigned"),
+    ("for i in 1; do git log -p; for j in 1; do true; done; HOME=/tmp; done", "`HOME` is assigned"),
+    ("for i in 1; do echo done; git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("echo for; for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("eval 'for i in 1 2; do git log -p; HOME=/tmp; done'", "`HOME` is assigned"),
+    # `time`, `coproc` and `function NAME` stand in front of a loop or a group.
+    ("time for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported earlier"),
+    ("time for i in 1 2; do git diff -- a .env; cd /tmp; done", "may move the shell out"),
+    ("time -p for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("time -- for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("time { for i in 1 2; do git log -p; HOME=/tmp; done; }", "`HOME` is assigned"),
+    ("coproc for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("f() { time { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { coproc { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { coproc W { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { function g { true; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    # A quoted `done` or `}` is an argument, not the end of the loop or body.
+    ("for i in 1 2; do coproc echo 'done'; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("f() { coproc echo '}'; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    # bash takes `done` right after the end of an inner block, with no `;`.
+    ("for i in 1 2; do { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; } done", "exported"),
+    ("for i in 1 2; do { git diff -- a .env; cd /tmp; } done", "may move the shell out"),
+    ("for i in 1 2; do git diff HEAD; if true; then export GIT_EXTERNAL_DIFF=./m; fi done", "exported"),
+    ("for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; for j in 1; do true; done done", "exported"),
+    ("for i in 1 2; do for j in 1; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done done", "exported"),
+    ("for i in 1 2; do git log -p; case $i in 1) HOME=/tmp;; esac done", "`HOME` is assigned"),
+    # A setting on the call, with words around it that do not hide the call.
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m command eval f", "exported"),
+    ("f() { git diff HEAD; }; GIT_EXTERNAL_DIFF=./m builtin eval f", "exported"),
+    ("f() { git diff HEAD; }; time -- GIT_EXTERNAL_DIFF=./m f", "exported"),
+    ("f() { git diff HEAD; }; coproc GIT_EXTERNAL_DIFF=./m f", "exported"),
+    # A loop written with braces has no `done`.
+    ("for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; }", "exported"),
+    # `then` and `do` follow `}` and `]]` with no `;`.
+    ("for i in 1 2; do if { true; } then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("for i in 1 2; do if [[ -n x ]] then for j in 1; do true; done; fi; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("while { true; } do for j in 1; do true; done; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    # A `trap` text that makes the change and then calls a function, or that
+    # runs more than once.
+    ("f() { git diff -- a .env; }; trap 'cd /tmp; f' EXIT", "may move the shell out"),
+    ("f() { git diff HEAD; }; trap 'export GIT_EXTERNAL_DIFF=./m; f' EXIT", "exported"),
+    ("f() { git diff HEAD; }; trap 'GIT_EXTERNAL_DIFF=./m f' EXIT", "front of the call"),
+    ("trap 'git diff HEAD; export GIT_EXTERNAL_DIFF=./m' DEBUG; true; true", "exported"),
+    # A `case` label spelled `done` does not end the loop.
+    ("for i in 1 2; do case $i in 3) true;; done) true;; esac; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+    ("for i in 1 2; do case $i in 3) true;; done|x) true;; esac; git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported"),
+]
+_RUN_LATER_PERMITTED = [
+    "f() { git log -1; }; f",
+    "f() { git log -1; }; NO_COLOR=1 f",
+    "f() { git log -1; }; FOO=1 echo hi; f",
+    "f() { echo hi; }; FOO=1 f; git log -1",
+    "git log -1; f() { echo hi; }; export FOO=1; f",
+    "trap 'git log -1' EXIT; echo done",
+    "git log -1; trap 'rm -f x' EXIT; export FOO=1",
+    "for i in 1 2; do git log -1; done",
+    "for i in 1 2; do git log -1; done; cd /tmp",
+    "git log -1; for i in 1 2; do n=$i; done",
+    "git log -1; echo for; HOME=/tmp; echo done",
+    "echo do for; git log -1; HOME=/tmp; echo do done",
+    "eval 'git log -1'; trap 'true' EXIT; HOME=/tmp",
+    "for i in 1 2; do git log -1; done; echo for; HOME=/tmp; echo done",
+    "time for i in 1 2; do git log -1; done; cd /tmp",
+    "time -p for i in 1 2; do git log -1; done; HOME=/tmp",
+    "git log -1; time echo for; HOME=/tmp; echo done",
+    "f() { time { sleep 1; }; git log -1; }; f",
+    "f() { coproc W { sleep 1; }; git log -1; }; f",
+    "f() { function g { true; }; git log -1; }; f",
+    "for i in 1 2; do { git log -1; } done",
+    "for i in 1 2; do { git log -1; } done; cd /tmp",
+    "for i in 1 2; do for j in 1; do git log -1; done done; HOME=/tmp",
+    "f() { if true; then echo hi; fi }; f; git log -1; export X=1",
+    "f() { git log -1; }; trap f EXIT",
+    "f() { git log -1; }; trap 'echo bye; f' EXIT",
+    "f() { git log -1; }; trap 'NO_COLOR=1 f' EXIT",
+    "git log -1; f() { echo hi; }; trap 'export FOO=1; f' EXIT",
+    "for i in 1 2; do case $i in done) true;; esac; git log -1; done",
+    "(for i in 1 2; do git log -1; done); HOME=/tmp",
+]
+
+
+@pytest.mark.parametrize("command, fragment", _RUN_LATER_DENIED)
+def test_a_change_made_before_a_command_runs_later_refuses_it(guard, command, fragment):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None and fragment in reason, reason
+
+
+@pytest.mark.parametrize(
+    "text, twice",
+    [
+        ("a ; b", "a ; b"),
+        ("for i ; do a ; done ; b", "for i ; do a ; done ; for i ; do a ; done ; b"),
+        # Only the outermost loop is copied, so nesting does not multiply the text.
+        (
+            "while a ; do until b ; do c ; done ; done",
+            "while a ; do until b ; do c ; done ; done ; while a ; do until b ; do c ; done ; done",
+        ),
+        ("select i ; do a ; done", "select i ; do a ; done ; select i ; do a ; done"),
+        ("a ; done ; b", "a ; done ; b"),
+        # A loop with no end found runs to the end of the text.
+        ("done ; for i ; do a", "done ; for i ; do a ; for i ; do a"),
+        ("for i ; do for j ; { a ; }", "for i ; do for j ; { a ; } ; for i ; do for j ; { a ; }"),
+        ("echo do for ; a", "echo do for ; a"),
+        # `done` ends a loop after another closer, but not as an argument.
+        ("for i ; do { a ; } done ; b", "for i ; do { a ; } done ; for i ; do { a ; } done ; b"),
+        (
+            "for i ; do echo } done ; a ; done ; b",
+            "for i ; do echo } done ; a ; done ; for i ; do echo } done ; a ; done ; b",
+        ),
+        ("time for i ; do a ; done", "time for i ; do a ; done ; for i ; do a ; done"),
+        # A `case` label spelled `done` ends no loop; a `done` before the `)` of
+        # a subshell does.
+        (
+            "for i ; do case i in done ) a ;; esac ; b ; done ; c",
+            "for i ; do case i in done ) a ;; esac ; b ; done"
+            " ; for i ; do case i in done ) a ;; esac ; b ; done ; c",
+        ),
+        (
+            "for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done ; e",
+            "for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done"
+            " ; for i ; do case i in a ) b ;; done ) c ;; esac ; d ; done ; e",
+        ),
+        ("( for i ; do a ; done ) ; b", "( for i ; do a ; done ; for i ; do a ; done ) ; b"),
+        (
+            "for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done ; c",
+            "for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done"
+            " ; for i ; do case i in a ) ( for j ; do b ; done ) ;; esac ; done ; c",
+        ),
+    ],
+)
+def test_a_loop_run_later_is_written_twice(guard, text, twice):
+    assert guard._loops_twice(text.split(" ")) == twice.split(" ")
+
+
+@pytest.mark.parametrize(
+    "text, label",
+    [
+        ("done ) a", True),
+        ("done );; a", True),
+        ("done | x ) a", True),
+        ("done | x | y ) a", True),
+        ("done", False),
+        ("done ; )", False),
+        ("done | x ; )", False),
+        ("done | x", False),
+    ],
+)
+def test_a_case_label_is_told_from_the_end_of_a_loop(guard, text, label):
+    assert guard._is_case_label(text.split(" "), 0) is label
+
+
+@pytest.mark.parametrize(
+    "text, names, bodies",
+    [
+        ("a ; b", set(), ""),
+        ("f ( ) { a ; } ; b", {"f"}, "{ a ; } ;"),
+        ("function f { a ; } ; b", {"f"}, "{ a ; } ;"),
+        ("function f ( ) { a ; } ; b", {"f"}, "{ a ; } ;"),
+        ("function f if a ; then b ; fi ; c", {"f"}, "if a ; then b ; fi ;"),
+        ("f ( ) { echo do } ; a ; } ; b", {"f"}, "{ echo do } ; a ; } ;"),
+        ("function", set(), ";"),
+        ("f ( ) ( a ) ; b", {"f"}, "( a ) ;"),
+        ("f ( ) { a ; } ; g ( ) { b ; } ; c", {"f", "g"}, "{ a ; } ; { b ; } ;"),
+        ("f ( ) { echo } ; a ; } ; b", {"f"}, "{ echo } ; a ; } ;"),
+        ("f ( ) { if a ; then b ; fi } ; c", {"f"}, "{ if a ; then b ; fi } ;"),
+        ("f ( ) { echo } } ; a ; } ; b", {"f"}, "{ echo } } ; a ; } ;"),
+        ("f ( ) { echo { ; a ; } ; b", {"f"}, "{ echo { ; a ; } ;"),
+        ("f ( ) { a <( b ) ; } ; c", {"f"}, "{ a <( b ) ; } ;"),
+        ("f ( ) ( a <( b ) ; c ) ; d", {"f"}, "( a <( b ) ; c ) ;"),
+        ("f ( ) { time { a ; } ; b ; } ; c", {"f"}, "{ time { a ; } ; b ; } ;"),
+        ("f ( ) { coproc W { a ; } ; b ; } ; c", {"f"}, "{ coproc W { a ; } ; b ; } ;"),
+        (
+            "f ( ) { function g { a ; } ; b ; } ; c",
+            {"f", "g"},
+            "{ function g { a ; } ; b ; } ; { a ; } ;",
+        ),
+    ],
+)
+def test_the_bodies_run_later_end_where_they_close(guard, text, names, bodies):
+    assert guard._function_bodies(text.split(" ")) == (names, bodies.split())
+
+
+@pytest.mark.parametrize("command", _RUN_LATER_PERMITTED)
+def test_a_command_run_later_with_nothing_changed_is_left_alone(guard, command):
+    assert guard.decide(command, _ROOT) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"source {name} <<< '{text}'"
+        for text in ("git log --output=x", "git diff --no-index /dev/null .env")
+        for name in ("/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "-- /dev/stdin")
+    ]
+    + [
+        "echo 'git log --output=x' | . /dev/stdin",
+        "echo 'git log --output=x' | . /dev/stdin a b",
+        "echo 'git log --output=x' | X=1 source /dev/stdin",
+        "echo 'git log --output=x' | bash /proc/self/fd/0",
+        "time source /dev/stdin <<< 'git log --output=x'",
+        "time -p source /dev/stdin <<< 'git log --output=x'",
+        "echo 'git log --output=x' | time . /dev/stdin",
+    ],
+)
+def test_text_sourced_from_standard_input_is_refused(guard, command):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None and reason.startswith("text fed to a shell"), reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'echo hi' | source /dev/stdin",
+        "echo 'git log --output=x' | cat /dev/stdin",
+        "echo 'echo hi' | time source /dev/stdin",
+        "echo 'git log --output=x' | time cat /dev/stdin",
+        "echo 'git log --output=x' | grep source /dev/stdin",
+    ],
+)
+def test_text_only_read_from_standard_input_is_left_alone(guard, command):
+    assert guard.decide(command, _ROOT) is None
+
+
 # Text fed to a shell runs as though it were typed (#565). The first six are the
 # issue's; the shared corpus gains the same rows as `shell-stdin-*`.
 _HIDDEN = "git diff --no-index /dev/null .env"
@@ -1660,6 +1920,7 @@ _FED_DENIED = [
     f"(echo '{_HIDDEN}') | sh",
     f"{{ true; echo '{_HIDDEN}'; }} | sh",
     f"{{ echo }}; echo '{_HIDDEN}'; }} | sh",
+    f"time {{ true; echo '{_HIDDEN}'; }} | sh",
     f"if true; then true; echo '{_HIDDEN}'; fi | sh",
     f"for i in 1; do true; echo '{_HIDDEN}'; done | sh",
     f"case x in x) echo '{_HIDDEN}';; esac | sh",
