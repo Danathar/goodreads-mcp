@@ -146,6 +146,12 @@ through `printf`, and `bash <<< '...'` run git while the string holds only text
 Text the string does not hold (a file, another program's output) cannot be read
 here.
 
+A command can also run later than it is written (#572): a function's body when it is
+called, a `trap` text at the end, a loop's body again on each pass. A change
+written after it reaches it then, so `f() { git diff HEAD; }; export
+GIT_EXTERNAL_DIFF=prog; f` runs prog. Each is checked a second time where the
+changes have been made. See `_run_later` and `_loops_twice`.
+
 Nothing here reasons across Bash tool calls. A call does not inherit the
 previous call's environment (verified on Claude Code 2.1.267: `export X=1` in
 one call, `echo ${X:-UNSET}` in the next, prints UNSET), so the export rule is
@@ -2392,7 +2398,7 @@ def _file_redirections(words: list[str]) -> list[str]:
     return [r for r in found if re.sub(r"^[0-9]*[<>&|]+", "", r) != "/dev/null"]
 
 
-def _group_tokens(text: str) -> list[str]:
+def _group_tokens(text: str, trapped: list[str] | None = None) -> list[str]:
     """The tokens of `text`, with each `(` and `)` a token of its own, and
     the text of each `eval`, and the command of each `trap`, read in place.
 
@@ -2400,7 +2406,8 @@ def _group_tokens(text: str) -> list[str]:
     redirection written on the `eval` is written after the group:
     `eval 'true; f' >.env` reads as `{ true; f; } <>.env`, each file it
     opens carried by a `<`. A text that does not tokenise is left as it was.
-    Raises ValueError when `text` itself does not.
+    Raises ValueError when `text` itself does not. The commands of each `trap`
+    are added to `trapped` too, when it is given.
     """
     tokens: list[str] = []
     for token in _tokenise(text):
@@ -2424,16 +2431,107 @@ def _group_tokens(text: str) -> list[str]:
             # `trap [--] COMMAND SIGNAL...`: the command is the first operand.
             text = next(itertools.dropwhile(lambda w: w.startswith("-"), args), "")
         try:
-            inner = _group_tokens(text)
+            inner = _group_tokens(text, trapped)
         except ValueError:
             out.append(word)
             continue
+        if word == "trap" and trapped is not None:
+            trapped += [*inner, ";"]
         out += ["{", *inner, ";", "}", *(part for r in written for part in ("<", r))]
         i = end
     return out
 
 
 _LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
+
+
+def _loops_twice(tokens: list[str]) -> list[str]:
+    """`tokens` with each outermost loop written twice, since a change made in
+    a loop's body reaches the commands before it on the next pass:
+    `for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=prog; done`.
+    """
+    out: list[str] = []
+    opened: list[int] = []
+    leading = True
+    for token in tokens:
+        _spend()
+        if leading and token in _LOOP_OPENERS:
+            opened.append(len(out))
+        out.append(token)
+        if leading and token == "done" and opened:
+            start = opened.pop()
+            if not opened:
+                out += [";", *out[start:]]
+        # A reserved word is one only where a command starts.
+        leading = _separates(token) or (leading and token in _LEADING_KEYWORDS)
+    return out
+
+
+def _function_bodies(tokens: list[str]) -> tuple[set[str], list[str]]:
+    """The names of the functions defined in these words (`_group_tokens`),
+    and the words of their bodies, each followed by a `;`."""
+    names: set[str] = set()
+    bodies: list[str] = []
+    for index, token in enumerate(tokens):
+        _spend()
+        if tokens[index + 1 : index + 3] == ["(", ")"]:
+            names.add(token)
+            start = index + 3
+        # `function f ()` is read at its name, by the test above.
+        elif token == "function" and tokens[index + 2 : index + 4] != ["(", ")"]:
+            names.update(tokens[index + 1 : index + 2])
+            start = index + 2
+        else:
+            continue
+        closers: list[str] = []
+        leading = True
+        for word in tokens[start:]:
+            _spend()
+            bodies.append(word)
+            if word in _CLOSED_BY and (leading or "(" in word):
+                closers.append(_CLOSED_BY[word])
+            elif closers[-1:] == [word] and (leading or word == ")"):
+                closers.pop()
+                if not closers:
+                    break
+            leading = _separates(word) or (leading and word in _LEADING_KEYWORDS)
+        bodies.append(";")
+    return names, bodies
+
+
+# What a string that defines a function or sets a trap has in it.
+_RUN_LATER_RE = re.compile(r"\bfunction\b|\btrap\b|\(\s*\)")
+
+
+def _run_later(command: str) -> tuple[set[str], list[str]]:
+    """The functions `command` defines, and the words bash runs later than
+    they are written: each function's body and each `trap` text.
+
+    Where a function is called is not worked out, so its body counts as run at
+    the end of the string, after every change made there, the over-refusing
+    reading. Nothing is returned when none of them names a guarded command.
+    """
+    # A string that holds neither is not read a second time (#410).
+    if not _RUN_LATER_RE.search(command):
+        return set(), []
+    trapped: list[str] = []
+    names, bodies = _function_bodies(_group_tokens(command, trapped))
+    later = bodies + trapped
+    return (names, later) if _names_guarded(" ".join(later)) else (set(), [])
+
+
+def _sets_for_a_call(words: list[str], functions: set[str]) -> bool:
+    """Whether a simple command puts a setting in front of the call of a
+    function: `GIT_EXTERNAL_DIFF=prog f` hands it to every command in f. A
+    name with a `$` in it may be a function's, and an `eval` may call one."""
+    # `time -p X=1 f` times the call with the setting in place.
+    words = list(itertools.dropwhile(lambda word: word in ("time", "-p"), words))
+    settings = list(itertools.takewhile(_ASSIGNMENT_RE.match, words))
+    name = "".join(words[len(settings) : len(settings) + 1])
+    called = name in functions or name == "eval" or "$" in name
+    return bool(functions) and called and any(
+        _ASSIGNMENT_RE.match(word).group(1) not in SAFE_ENV for word in settings
+    )
 
 
 def _check_redirected_groups(command: str) -> None:
@@ -2542,8 +2640,9 @@ def _check_redirected_groups(command: str) -> None:
 # The shells that run their standard input when nothing else names a program.
 _STDIN_SHELLS = frozenset({"sh", "bash", "dash", "ash", "ksh", "zsh"})
 
-# One of those, by the end of its name, anywhere in a string.
-_SHELL_WORD_RE = re.compile(r"sh\b")
+# One of those, by the end of its name, or standard input named as a file,
+# anywhere in a string.
+_SHELL_WORD_RE = re.compile(r"sh\b|/stdin\b|/fd/0\b")
 
 # Such a shell and its arguments, joined by single spaces, when it runs its
 # standard input: options only (`-o`, `-O`, `--rcfile` and `--init-file` take a
@@ -2556,7 +2655,12 @@ _STDIN_SHELL_RE = re.compile(
     r"| [-+][^\soOcs-]*[oO] \S+"
     r"| [-+][^\soOcs-]+)*"
     r"(?: -(?!-)(?=[^\sc]*s)[^\sc]+(?: .*)?"
-    r"|(?: --?)?(?: /dev/(?:stdin|fd/0)(?: .*)?)?)"
+    r"|(?: --?)?(?: (?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?: .*)?)?)"
+)
+
+# `source` and `.` run standard input in this shell when it is the file named.
+_STDIN_SOURCE_RE = re.compile(
+    r"(?:source|\.)(?: --)? (?:/dev/stdin|/dev/fd/0|/proc/self/fd/0)(?: .*)?"
 )
 
 # Programs for which a shell's name is only a word: `grep bash`,
@@ -2626,6 +2730,9 @@ def _stdin_shells(words: list[str]) -> Iterator[list[str]]:
     words up to its name: a program in front may start it (`sudo bash`)."""
     if next(iter(words), "") in _SHELL_NAME_IS_TEXT:
         return
+    named = list(itertools.dropwhile(_ASSIGNMENT_RE.match, words))
+    if _STDIN_SOURCE_RE.fullmatch(" ".join(named)):
+        yield ["bash"]
     for index, word in enumerate(words):
         _spend()
         if os.path.basename(word) in _STDIN_SHELLS and _STDIN_SHELL_RE.fullmatch(
@@ -3166,9 +3273,19 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
         # leaving.
         made = _made_before
         # Taken from the end; an `eval` puts the commands of its string next.
-        pending = _simple_commands(tokens)[::-1]
-        while pending:
+        pending = _simple_commands(_loops_twice(tokens))[::-1]
+        # What runs later than it is written is read again at the end, after
+        # every change made in the string.
+        functions, run_later = _run_later(command)
+        later: list[list[str]] | None = _simple_commands(run_later)[::-1]
+        while pending or later is not None:
             _spend()
+            if not pending:
+                # After every simple command passed on its own, so a refusal
+                # there keeps its own reason.
+                _check_redirected_groups(command)
+                pending, later = later, None
+                continue
             words = pending.pop()
             if left is not None and _GUARDED_WORD_RE.search(" ".join(words)):
                 raise Denied(
@@ -3188,7 +3305,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     "an export-family name exported earlier in this string "
                     "(`export NAME=value`, `declare -x`, `typeset -x`, "
                     "`readonly`, a bare `export NAME` a later command assigns "
-                    "to, or any assignment after `set -a`) "
+                    "to, or any assignment after `set -a`), or a setting in "
+                    "front of the call of a function, "
                     "is in this command's environment, which is the "
                     "reach of a leading `NAME=value` written after the verb "
                     "instead of before it: `export GIT_EXTERNAL_DIFF=prog; "
@@ -3229,6 +3347,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
             # so the rules see the builtin or assignment behind it (#470).
             head = _command_words(words)
             if _exports_a_name(head) or (allexport and _is_bare_assignment(head)):
+                exported = True
+            if _sets_for_a_call(head, functions):
                 exported = True
             if _turns_on_allexport(head):
                 allexport = True
@@ -3278,16 +3398,13 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     # The `$[ ]` and `[[ -eq ]]` readers look at the whole
                     # string, so the eval text gets the same read.
                     changed = changed or _arithmetic_anywhere(text, inner)
-                    pending.extend(_simple_commands(inner)[::-1])
+                    pending.extend(_simple_commands(_loops_twice(inner))[::-1])
                 except ValueError:
                     if _GUARDED_WORD_RE.search(text):
                         raise Denied(
                             "the guard could not parse the string handed to "
                             "`eval`; rephrase it"
                         ) from None
-        # After every simple command passed on its own, so a refusal there
-        # keeps its own reason.
-        _check_redirected_groups(command)
         moved = left or changed or sourced or ("export" if exported else None)
         _check_fed_shells(command, directories, moved)
     except Denied as exc:

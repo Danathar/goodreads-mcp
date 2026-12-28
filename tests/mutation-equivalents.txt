@@ -29,91 +29,91 @@
 # why: only the last part is read, and it is the same either way
 
 file: .claude/hooks/guard-bash.py
-line: 1163
+line: 1169
 was: or (_could_name_guarded(words[0]) and (len(words) > 1 or _guarded_spelling(words[0]) != "*"))
 now: or (_could_name_guarded(words[0]) and (len(words) > 1 or _guarded_spelling(words[-1]) != "*"))
 why: the right side of the `or` is reached only when there is one word, so words[-1] is words[0]
 
 file: .claude/hooks/guard-bash.py
-line: 746
+line: 752
 was: forms = [text] if decoded == text else [text, decoded]
 now: forms = [text] if False else [text, decoded]
 why: when nothing decodes, the second form is the first again, and reading the same text twice gives the same answer
 
 file: .claude/hooks/guard-bash.py
-line: 1528
+line: 1534
 was: if ch == "\\" and quote != "'" and i + 1 < len(command):
 now: if ch == "\\" and quote != "'" and i + 2 < len(command):
 why: it differs only when the escaped character is the last one, which is inside the quote and masked either way, with nothing after it to read
 
 file: .claude/hooks/guard-bash.py
-line: 1581
+line: 1587
 was: if masked[index] == "(" and unquoted_opener and index in closing:
 now: if unquoted_opener and index in closing:
 why: every key of closing is the index of a `(` in masked, so the dropped test is implied by the one kept
 
 file: .claude/hooks/guard-bash.py
-line: 1617
+line: 1623
 was: if words and words[0] == "unset":
 now: if words[0] == 'unset':
 why: words always comes from _simple_commands, which drops empty commands, so `words and` is always true here
 
 file: .claude/hooks/guard-bash.py
-line: 1618
+line: 1624
 was: return next((word for word in words[1:] if word.startswith("GIT_CONFIG")), None)
 now: return next((word for word in words[0:] if word.startswith("GIT_CONFIG")), None)
 why: words[0] is "unset" on this line, which never starts with GIT_CONFIG, so including it finds the same name
 
 file: .claude/hooks/guard-bash.py
-line: 2074
+line: 2080
 was: elif moved is not None:
 now: elif True:
 why: when moved is None the body sets left to `left or None`, which is left unchanged
 
 file: .claude/hooks/guard-bash.py
-line: 1441
+line: 1447
 was: return False
 now: return None
 why: the result is only tested for truth by its callers, and None and False are both false
 
 file: .claude/hooks/guard-bash.py
-line: 1479
+line: 1485
 was: if _tokenises(_decode_ansi_c(script)):
 now: if True:
 why: `script` is added just above and `decide` decodes `$'...'` itself, so a script that does not split once decoded is refused from `script`; its copy after the lines before the here-document adds nothing
 
 file: .claude/hooks/guard-bash.py
-line: 1493
+line: 1499
 was: joined = "\n".join(lines[: count + 1])
 now: joined = "\n".join(lines[: count + 2])
 why: the same lines are tried one iteration earlier; only the first line alone is lost, and it is read by itself as a line of its own just above
 
 file: .claude/hooks/guard-bash.py
-line: 1566
+line: 1572
 was: if reason is None and dollar != text:
 now: if False:
 why: `decide` refuses a `$"git"` command name itself (it is `$git` to the lexer), so the copy without the `$` finds nothing more
 
 file: .claude/hooks/guard-bash.py
-line: 1566
+line: 1572
 was: if reason is None and dollar != text:
 now: if reason is None and dollar == text:
 why: `decide` refuses a `$"git"` command name itself (it is `$git` to the lexer), so the copy without the `$` finds nothing more
 
 file: .claude/hooks/guard-bash.py
-line: 1566
+line: 1572
 was: if reason is None and dollar != text:
 now: if reason is None:
 why: when `dollar` equals `text` the second `decide` is the same call and finds the same thing (no reason)
 
 file: .claude/hooks/guard-bash.py
-line: 1500
+line: 1506
 was: prefix = "\n".join(raw_lines[: count + 1])
 now: prefix = "\n".join(raw_lines[: count + 0])
 why: the same lines are tried one iteration later; only all the lines at once is lost, and that string is `text` as typed, or `stripped` once its comments are taken out, neither of which split or the function would have returned before this loop
 
 file: .claude/hooks/guard-bash.py
-line: 1500
+line: 1506
 was: prefix = "\n".join(raw_lines[: count + 1])
 now: prefix = "\n".join(raw_lines[: count + 2])
 why: the same lines are tried one iteration earlier; only the first line alone is lost, and a first line that splits as typed also splits with its comment taken out, which is read by itself as a line of its own just above
@@ -125,91 +125,91 @@ now: publisher = published.group(2)
 why: the row text is stripped, so "by" with nothing after it leaves the by-group unmatched (None); a matched group always holds at least one character
 
 file: .claude/hooks/guard-bash.py
-line: 306
+line: 312
 was: return match.group(2) or ""
 now: return match.group(2)
 why: an unmatched group gives None, which the caller pastes in as the word "None"; it is not a name the guard watches, so the same names come out as loaded either way
 
 file: .claude/hooks/guard-bash.py
-line: 1906
+line: 1912
 was: if "[" in word:
 now: if True:
 why: without "[" the text after it is empty, so it holds no name and inner is None, the same as skipping the check
 
 file: .claude/hooks/guard-bash.py
-line: 1153
+line: 1159
 was: current = commands[0]
 now: current = commands[-1]
 why: commands holds exactly one list when this runs, so index 0 and index -1 are the same list
 
 file: .claude/hooks/guard-bash.py
-line: 2026
+line: 2032
 was: if _split_mode == "joined" and any("$" in word for word in words[1:]):
 now: if _split_mode == "joined" and any("$" in word for word in words[0:]):
 why: this branch is reached only when words[0] is "unset", which holds no `$`, so including it changes nothing
 
 file: .claude/hooks/guard-bash.py
-line: 2036
+line: 2042
 was: if any(word not in _NAME_MARKERS and _holds_variable(word) for word in assigned):
 now: if any(_holds_variable(word) for word in assigned):
 why: a name marker is refused as a loaded name either way; without the filter a special-parameter marker is reported under the variable-name wording, a change to the message only
 
 file: .claude/hooks/guard-bash.py
-line: 2055
+line: 2061
 was: if word == _VARIABLE_NAME and _split_mode == "plain":
 now: if _split_mode == 'plain':
 why: the plain reading would also skip the special-parameter marker, but that marker needs a `$`, so the joined reading runs and refuses the same command with the same reason
 
 file: .claude/hooks/guard-bash.py
-line: 2286
+line: 2292
 was: word.startswith("-") and not word.startswith("--") and "n" in word
 now: word.startswith('-') and 'n' in word
 why: bash's `local` takes no long options, so the only word starting `--` is the end-of-options marker, which holds no `n`
 
 file: .claude/hooks/guard-bash.py
-line: 2661
+line: 2768
 was: if not outermost:
 now: if False:
 why: a nested decision (a shell string a program runs) would read both ways itself instead of inheriting the outer reading; the outer command's segments are already split before it runs, and no probe (plain-only refusals, `$` rules on main's segments) changes a verdict, so only the time it takes differs
 
 file: .claude/hooks/guard-bash.py
-line: 2511
+line: 2609
 was: f"`{written[0]}` written after a group, or on the call of "
 now: f"`{written[-1]}` written after a group, or on the call of "
 why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only
 
 file: .claude/hooks/guard-bash.py
-line: 2524
+line: 2622
 was: f"`exec {written[0]}` runs no command, so it redirects this "
 now: f"`exec {written[-1]}` runs no command, so it redirects this "
 why: the index picks which redirection the refusal quotes; the command is refused either way, a change to the message only
 
 file: .claude/hooks/guard-bash.py
-line: 2473
+line: 2571
 was: if lead[:1] and lead[0] in _LOOP_OPENERS:
 now: if lead[:2] and lead[0] in _LOOP_OPENERS:
 why: lead[:1] and lead[:2] are both empty exactly when lead is, so the test is true for the same commands
 
 file: .claude/hooks/guard-bash.py
-line: 2477
+line: 2575
 was: if not opened:
 now: if True:
 why: an inner loop's keys are written again by its outer loop's `done`, read later, with the outer index, so the map ends the same; it differs only when an outer opener never closes (a string bash rejects, or a `case` pattern word such as `a|while)`), where the mutant refuses more, and pinning that as allowed would pin a gap
 
 file: .claude/hooks/guard-bash.py
-line: 2478
+line: 2576
 was: for k in range(start, index + 1):
 now: for k in range(start, index + 0):
 why: the only key dropped is the `done` command's own, whose later slice commands[index + 1 : index + 1] is empty, the same "" as no entry
 
 file: .claude/hooks/guard-bash.py
-line: 2478
+line: 2576
 was: for k in range(start, index + 1):
 now: for k in range(start, index + 2):
 why: the extra key is the command after the `done`, mapped to the `done`, so its later slice commands[index + 2 : index + 1] is empty, the same "" as no entry; a loop it opens overwrites the key when that loop closes
 
 file: .claude/hooks/guard-bash.py
-line: 2491
+line: 2589
 was: while head[:1] and head[0] in ("-p", "--"):
 now: while head[:2] and head[0] in ("-p", "--"):
 why: head[:1] and head[:2] are both empty exactly when head is, so the loop runs for the same heads
