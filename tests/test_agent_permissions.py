@@ -1674,6 +1674,17 @@ _RUN_LATER_DENIED = [
     ("for i in 1; do echo done; git log -p; HOME=/tmp; done", "`HOME` is assigned"),
     ("echo for; for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
     ("eval 'for i in 1 2; do git log -p; HOME=/tmp; done'", "`HOME` is assigned"),
+    # `time`, `coproc` and `function NAME` stand in front of a loop or a group.
+    ("time for i in 1 2; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done", "exported earlier"),
+    ("time for i in 1 2; do git diff -- a .env; cd /tmp; done", "may move the shell out"),
+    ("time -p for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("time -- for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("time { for i in 1 2; do git log -p; HOME=/tmp; done; }", "`HOME` is assigned"),
+    ("coproc for i in 1 2; do git log -p; HOME=/tmp; done", "`HOME` is assigned"),
+    ("f() { time { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { coproc { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { coproc W { sleep 1; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
+    ("f() { function g { true; }; git diff HEAD; }; export GIT_EXTERNAL_DIFF=./m; f", "exported"),
 ]
 _RUN_LATER_PERMITTED = [
     "f() { git log -1; }; f",
@@ -1690,6 +1701,12 @@ _RUN_LATER_PERMITTED = [
     "echo do for; git log -1; HOME=/tmp; echo do done",
     "eval 'git log -1'; trap 'true' EXIT; HOME=/tmp",
     "for i in 1 2; do git log -1; done; echo for; HOME=/tmp; echo done",
+    "time for i in 1 2; do git log -1; done; cd /tmp",
+    "time -p for i in 1 2; do git log -1; done; HOME=/tmp",
+    "git log -1; time echo for; HOME=/tmp; echo done",
+    "f() { time { sleep 1; }; git log -1; }; f",
+    "f() { coproc W { sleep 1; }; git log -1; }; f",
+    "f() { function g { true; }; git log -1; }; f",
 ]
 
 
@@ -1711,6 +1728,7 @@ def test_a_change_made_before_a_command_runs_later_refuses_it(guard, command, fr
         ),
         ("select i ; do a ; done", "select i ; do a ; done ; select i ; do a ; done"),
         ("done ; for i ; do a", "done ; for i ; do a"),
+        ("time for i ; do a ; done", "time for i ; do a ; done ; for i ; do a ; done"),
     ],
 )
 def test_a_loop_run_later_is_written_twice(guard, text, twice):
@@ -1733,6 +1751,13 @@ def test_a_loop_run_later_is_written_twice(guard, text, twice):
         ("f ( ) { echo { ; a ; } ; b", {"f"}, "{ echo { ; a ; } ;"),
         ("f ( ) { a <( b ) ; } ; c", {"f"}, "{ a <( b ) ; } ;"),
         ("f ( ) ( a <( b ) ; c ) ; d", {"f"}, "( a <( b ) ; c ) ;"),
+        ("f ( ) { time { a ; } ; b ; } ; c", {"f"}, "{ time { a ; } ; b ; } ;"),
+        ("f ( ) { coproc W { a ; } ; b ; } ; c", {"f"}, "{ coproc W { a ; } ; b ; } ;"),
+        (
+            "f ( ) { function g { a ; } ; b ; } ; c",
+            {"f", "g"},
+            "{ function g { a ; } ; b ; } ; { a ; } ;",
+        ),
     ],
 )
 def test_the_bodies_run_later_end_where_they_close(guard, text, names, bodies):
@@ -1756,6 +1781,9 @@ def test_a_command_run_later_with_nothing_changed_is_left_alone(guard, command):
         "echo 'git log --output=x' | . /dev/stdin a b",
         "echo 'git log --output=x' | X=1 source /dev/stdin",
         "echo 'git log --output=x' | bash /proc/self/fd/0",
+        "time source /dev/stdin <<< 'git log --output=x'",
+        "time -p source /dev/stdin <<< 'git log --output=x'",
+        "echo 'git log --output=x' | time . /dev/stdin",
     ],
 )
 def test_text_sourced_from_standard_input_is_refused(guard, command):
@@ -1768,6 +1796,8 @@ def test_text_sourced_from_standard_input_is_refused(guard, command):
     [
         "echo 'echo hi' | source /dev/stdin",
         "echo 'git log --output=x' | cat /dev/stdin",
+        "echo 'echo hi' | time source /dev/stdin",
+        "echo 'git log --output=x' | time cat /dev/stdin",
         "echo 'git log --output=x' | grep source /dev/stdin",
     ],
 )
@@ -1803,6 +1833,7 @@ _FED_DENIED = [
     f"(echo '{_HIDDEN}') | sh",
     f"{{ true; echo '{_HIDDEN}'; }} | sh",
     f"{{ echo }}; echo '{_HIDDEN}'; }} | sh",
+    f"time {{ true; echo '{_HIDDEN}'; }} | sh",
     f"if true; then true; echo '{_HIDDEN}'; fi | sh",
     f"for i in 1; do true; echo '{_HIDDEN}'; done | sh",
     f"case x in x) echo '{_HIDDEN}';; esac | sh",

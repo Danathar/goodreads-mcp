@@ -2444,6 +2444,21 @@ def _group_tokens(text: str, trapped: list[str] | None = None) -> list[str]:
 
 _LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
 
+# Words after which a command, or a reserved word such as `for` or `{`, may
+# still start. bash takes both `-p` and `--` after `time`.
+_BEFORE_A_COMMAND = _LEADING_KEYWORDS | {"time", "-p", "--", "coproc", "function"}
+
+# Those that may take a name first: `function g {`, `coproc W {`.
+_BEFORE_A_NAME = frozenset({"coproc", "function"})
+
+
+def _still_leading(token: str, before: str, leading: bool) -> bool:
+    """Whether a command may start after `token`. `before` is the token in
+    front of it, and `leading` whether a command could start at `token`."""
+    return _separates(token) or (
+        leading and (token in _BEFORE_A_COMMAND or before in _BEFORE_A_NAME)
+    )
+
 
 def _loops_twice(tokens: list[str]) -> list[str]:
     """`tokens` with each outermost loop written twice, since a change made in
@@ -2453,6 +2468,7 @@ def _loops_twice(tokens: list[str]) -> list[str]:
     out: list[str] = []
     opened: list[int] = []
     leading = True
+    before = ""
     for token in tokens:
         _spend()
         if leading and token in _LOOP_OPENERS:
@@ -2463,7 +2479,8 @@ def _loops_twice(tokens: list[str]) -> list[str]:
             if not opened:
                 out += [";", *out[start:]]
         # A reserved word is one only where a command starts.
-        leading = _separates(token) or (leading and token in _LEADING_KEYWORDS)
+        leading = _still_leading(token, before, leading)
+        before = token
     return out
 
 
@@ -2485,6 +2502,7 @@ def _function_bodies(tokens: list[str]) -> tuple[set[str], list[str]]:
             continue
         closers: list[str] = []
         leading = True
+        before = ""
         for word in tokens[start:]:
             _spend()
             bodies.append(word)
@@ -2494,7 +2512,8 @@ def _function_bodies(tokens: list[str]) -> tuple[set[str], list[str]]:
                 closers.pop()
                 if not closers:
                     break
-            leading = _separates(word) or (leading and word in _LEADING_KEYWORDS)
+            leading = _still_leading(word, before, leading)
+            before = word
         bodies.append(";")
     return names, bodies
 
@@ -2709,7 +2728,7 @@ def _pipelines(command: str) -> Iterator[list[list[str]]]:
             continue
         last = token.strip("\n")
         # A reserved word is one only where a command starts.
-        leading = all(word in _LEADING_KEYWORDS for word in words)
+        leading = all(word in _BEFORE_A_COMMAND for word in words)
         if token in _CLOSED_BY and (leading or "(" in token):
             closers.append(_CLOSED_BY[token])
         elif closers[-1:] == [token] and (leading or token == ")"):
@@ -2730,7 +2749,12 @@ def _stdin_shells(words: list[str]) -> Iterator[list[str]]:
     words up to its name: a program in front may start it (`sudo bash`)."""
     if next(iter(words), "") in _SHELL_NAME_IS_TEXT:
         return
-    named = list(itertools.dropwhile(_ASSIGNMENT_RE.match, words))
+    # `time -p source /dev/stdin` and `X=1 source /dev/stdin` run it too.
+    named = list(
+        itertools.dropwhile(
+            lambda word: _ASSIGNMENT_RE.match(word) or word in _BEFORE_A_COMMAND, words
+        )
+    )
     if _STDIN_SOURCE_RE.fullmatch(" ".join(named)):
         yield ["bash"]
     for index, word in enumerate(words):
