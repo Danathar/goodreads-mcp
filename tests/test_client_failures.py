@@ -164,7 +164,7 @@ def test_request_guard_fires_if_the_retry_loop_never_runs():
         _client(handler, max_retries=-1).get("/anything")
 
 
-# ------------------------------------------------------------ Retry-After
+# ------------------------------------------------------------ read timeouts
 
 
 def _stalling(monkeypatch, stalls: int, **kw):
@@ -212,6 +212,9 @@ def test_request_raises_a_read_timeout_with_no_retries_left(monkeypatch):
     with pytest.raises(httpx.ReadTimeout):
         client.get("/book/similar/1")
     assert len(attempts) == 1 and slept == []
+
+
+# ------------------------------------------------------------ Retry-After
 
 
 def _http_date(seconds_from_now: float) -> str:

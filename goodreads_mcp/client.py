@@ -374,7 +374,7 @@ class ToolCall:
     or goes away. The worker thread runs the tool body through `run()`, and
     every `GoodreadsClient` request made inside it checks the flag: before it
     waits for an in-flight slot, while it waits, once it holds one, and during
-    the 429/503 backoff. A set flag raises `CallCancelled` instead of sending.
+    the backoff before a retry. A set flag raises `CallCancelled` instead of sending.
     A request already on the wire is not interrupted; it finishes or hits the
     client's 30 s timeout, and its result is dropped.
     """
