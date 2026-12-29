@@ -24,31 +24,14 @@ AGENTS.md and leave it out of here.
 
 ---
 
-## 2026-12-06 - GraphQL browser challenge (#499), series slice (#505, PR #512)
+## 2026-12-28 - nightly read timeout on the similar-books page (#574)
 
-**Done (PRs open):** `graphql()` raises `GraphQLBlocked` (a `WAFChallenge`)
-when AppSync answers with the challenge, and keeps no block window (the
-challenge is intermittent; each call tries GraphQL). Fallbacks to page
-`__NEXT_DATA__` or React props, each adding a `note`: `get_reviews` with no
-filter, sort or search reads the 30 reviews the `.xml` book page embeds;
-`popular_books` reads the ~15 entries the chart page embeds; `series_books`
-reads the `.xml` book page for the book ids and the series link, then the
-`/series/{id}` page's `SeriesList` and `FullPagePaginationControls` React
-props (`GoodreadsClient.parse_react_props`). `series_books` `is_primary` is
-null in that fallback (the page does not say). Tests:
-`tests/test_graphql_blocked.py`.
+**Done (PR open):** a GET that hits a read timeout is retried once
+(`GoodreadsClient._request`).
 
-**In flight:** PRs #499 slice and #512. Live proof waits for the next nightly.
+**In flight:** that PR.
 
-**Blocked on:** nothing for the next slices.
+**Blocked on:** nothing.
 
-**Watch:**
-- Still blocked, with these Rails HTML pages (200, no challenge on
-  2026-12-06) as candidates: `author_books` (`/author/list/{author_id}`),
-  `get_editions` (`/work/editions/{work_id}`), `book_lists`
-  (`/list/book/{work_id}`). The `.xml` book page gives the work and author
-  legacy ids and the series URL. `similar_books` now reads
-  `/book/similar/{work_id}` (#505, PR #513).
-- Filtered, sorted, searched or paged reviews have no route found.
-- The live tests for those tools and `test_graphql_config_resolves_live`
-  stay red until then.
+**Watch:** #574 is proven only by later nightly runs. The stall has lasted
+through two attempts 60s apart before, so one retry may not always be enough.
