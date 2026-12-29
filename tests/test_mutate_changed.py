@@ -182,6 +182,60 @@ WORDS = ["a", ("b", "c"), f("d")]
     assert {m.kind for m in found} == {"entry renamed"}
 
 
+@pytest.mark.parametrize(
+    "pattern, dropped",
+    [
+        ("abc", []),
+        ("(a)(?:b)", []),
+        ("a|b", ["b", "a"]),
+        ("a|b|c", ["b|c", "a|c", "a|b"]),
+        ("a|", ["", "a"]),
+        ("x(a|b)y", ["x(b)y", "x(a)y"]),
+        ("x(?:a|b)y", ["x(?:b)y", "x(?:a)y"]),
+        ("x(?=a|b)", ["x(?=b)", "x(?=a)"]),
+        ("(?<!a|b)x", ["(?<!b)x", "(?<!a)x"]),
+        ("(?P<n>a|b)", ["(?P<n>b)", "(?P<n>a)"]),
+        ("(?i:a|b)", ["(?i:b)", "(?i:a)"]),
+        # The inner group closes first, and each group keeps its own branches.
+        ("(a|(b|c))|d", ["(a|(c))|d", "(a|(b))|d", "((b|c))|d", "(a)|d", "d", "(a|(b|c))"]),
+        # A `|`, `(` or `)` that is escaped or in a class separates nothing.
+        (r"a\|b", []),
+        ("[a|b]", []),
+        ("[]|)]", []),
+        ("[^]|(]", []),
+        (r"[\]|)]|x", ["x", r"[\]|)]"]),
+        (r"\((a|b)\)", [r"\((b)\)", r"\((a)\)"]),
+    ],
+)
+def test_each_branch_of_a_pattern_is_dropped_once(pattern, dropped):
+    assert list(mc._with_a_branch_dropped(pattern)) == dropped
+    for mutated in dropped:
+        re.compile(mutated)
+
+
+def test_only_the_pattern_of_a_re_call_loses_a_branch():
+    source = """\
+import re
+A = re.compile(r"\\ba|b")
+B = re.sub("a|b", "c|d", "e|f")
+C = other.compile("a|b")
+D = compile("a|b")
+E = "a|b"
+F = re.compile(
+    "a|b"
+    "|c"
+)
+"""
+    found = mc.mutants("x.py", source, range(1, 11))
+    assert {(m.line, m.now) for m in found} == {
+        (2, "A = re.compile('b')"),
+        (2, "A = re.compile('\\\\ba')"),
+        (3, """B = re.sub('b', "c|d", "e|f")"""),
+        (3, """B = re.sub('a', "c|d", "e|f")"""),
+    }
+    assert {m.kind for m in found} == {"regex branch dropped"}
+
+
 def test_zero_moved_down_is_minus_one():
     nows = {m.now for m in mc.mutants("x.py", "z = s[0]\n", {1})}
     assert nows == {"z = s[1]", "z = s[-1]"}
