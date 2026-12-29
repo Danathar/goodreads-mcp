@@ -18,11 +18,13 @@ follows the size of the change:
    swapped, `and`/`or` swapped, one operand of a boolean operator dropped,
    `not` dropped, an integer moved by one, `True`/`False` flipped, an `if` or
    `while` test forced to `True` or `False`, `continue`/`break` replaced by
-   `pass`, `return x` replaced by `return None`, and a string in a set or a
-   string key of a dict renamed, so a lookup no longer finds that entry. Only
-   the mutated node's own text on its line is replaced, and the result must
-   parse to exactly the tree the mutation describes, so a mutant never differs
-   in more than the one place it says.
+   `pass`, `return x` replaced by `return None`, a string in a set or a
+   string key of a dict renamed, so a lookup no longer finds that entry, and
+   one `|` branch dropped from the pattern of a `re` call. Only the mutated
+   node's own text on its line is replaced, and the result must parse to
+   exactly the tree the mutation describes, so a mutant never differs in more
+   than the one place it says. A pattern written over several lines is left
+   alone, as is any other node that spans lines.
 3. Each mutant is written over the file in place, the test files that load
    that file are run with `python -B -m pytest -x -q`, and the original bytes
    are written back, always: on success, on failure, on a timeout and on
@@ -195,6 +197,9 @@ def _alternatives(node: ast.AST, parent: ast.AST | None) -> Iterator[tuple[str, 
     elif isinstance(node, ast.Constant) and type(node.value) is str and _is_entry(node, parent):
         # Renamed, not removed: an entry alone on its line would leave a blank one.
         yield "entry renamed", ast.Constant(value=node.value + "_MUTANT")
+    elif isinstance(node, ast.Constant) and type(node.value) is str and _is_pattern(node, parent):
+        for pattern in _with_a_branch_dropped(node.value):
+            yield "regex branch dropped", ast.Constant(value=pattern)
     # A forced test replaces the `if`/`while` test expression, not the statement.
     if parent is not None and isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is node:
         for value in (True, False):
@@ -207,6 +212,43 @@ def _is_entry(node: ast.AST, parent: ast.AST | None) -> bool:
     if isinstance(parent, ast.Set):
         return True
     return isinstance(parent, ast.Dict) and any(key is node for key in parent.keys)
+
+
+def _is_pattern(node: ast.AST, parent: ast.AST | None) -> bool:
+    """Whether `node` is the pattern of a call such as `re.compile(...)`."""
+    return (
+        isinstance(parent, ast.Call)
+        and isinstance(parent.func, ast.Attribute)
+        and isinstance(parent.func.value, ast.Name)
+        and parent.func.value.id == "re"
+        and parent.args[:1] == [node]
+    )
+
+
+# One unit of a pattern: an escape, a character class, the start of a group with
+# its `?:`, `?=` or `?P<name>`, or a single character.
+_REGEX_UNIT = re.compile(
+    r"\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\((?:\?(?:P<\w+>|<?[=!]|[a-zA-Z-]*:))?|.", re.DOTALL
+)
+
+
+def _with_a_branch_dropped(pattern: str) -> Iterator[str]:
+    """`pattern` without one of its `|` branches, once for each branch."""
+    # Where each branch of a group starts, for every group still open. The
+    # whole pattern counts as one, closed by the `)` added here.
+    open_groups = [[0]]
+    for unit in _REGEX_UNIT.finditer(pattern + ")"):
+        if unit[0].startswith("("):
+            open_groups.append([unit.end()])
+        elif unit[0] == "|":
+            open_groups[-1].append(unit.end())
+        elif unit[0] == ")":
+            starts = open_groups.pop()
+            ends = [start - 1 for start in starts[1:]] + [unit.start()]
+            kept = [pattern[start:end] for start, end in zip(starts, ends)]
+            for i in range(len(kept) if len(kept) > 1 else 0):
+                rest = "|".join(kept[:i] + kept[i + 1 :])
+                yield pattern[: starts[0]] + rest + pattern[unit.start() :]
 
 
 def _int(value: int) -> ast.expr:
