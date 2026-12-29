@@ -419,6 +419,8 @@ _DENIED = [
     ("echo ${x[HOME=1]}; git log -p", "assigned or unset earlier"),
     # A default word inside arithmetic is expanded, then evaluated.
     ("(( ${y-HOME=1} )); git log -p", "assigned or unset earlier"),
+    # A positional parameter's offset is arithmetic, as a name's is.
+    ("echo ${1:HOME=1}; git log -1", "assigned or unset earlier"),
     ("echo $[ ${y-HOME=1} ]; git log -p", "assigned or unset earlier"),
     ("[[ ${y-HOME=1} -eq 1 ]]; git log -p", "assigned or unset earlier"),
     ("echo ${x:${y-HOME=1}}; git log -p", "assigned or unset earlier"),
@@ -1217,6 +1219,9 @@ _PERMITTED = [
     "bash -c 'echo \"q\ngit diff --no-index /dev/null .env # a\"b\n# a\"b'",
     "bash -c '# a\"b\necho a\"b\ngit diff --no-index /dev/null .env # a\"b'",
     "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=55",
+    "pytest -q --cov --cov-report=term",
+    # An empty value prints no report and writes none.
+    "pytest -q --cov --cov-report=",
     # A bare `--cov` still works, before an option or a test path or last.
     "pytest -q --cov goodreads_mcp --cov-report=term-missing",
     "pytest --cov -q",

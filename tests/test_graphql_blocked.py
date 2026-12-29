@@ -1652,6 +1652,19 @@ def test_get_editions_fallback_reads_bare_blocks_with_nulls(blocked):
     assert res["has_more"] is False
 
 
+@pytest.mark.parametrize(
+    "text, day",
+    [
+        ("January 1st 2020", "2020-01-01"),
+        ("May 2nd 2020", "2020-05-02"),
+        ("March 3rd 2020", "2020-03-03"),
+        ("October 14th 2008", "2008-10-14"),
+    ],
+)
+def test_an_edition_day_is_read_with_each_ordinal_ending(text, day):
+    assert server._edition_day(text) == day
+
+
 def test_get_editions_fallback_ignores_a_title_link_above_the_first_block(blocked):
     """Markup before the first edition block is page chrome, never an
     edition, even when it holds a link shaped like one."""
