@@ -34,6 +34,7 @@ House rules (these endpoints are unofficial; be a polite guest):
   * single client, persistent session
   * exponential backoff on 429/503, never shorter than the response's
     Retry-After; a Retry-After above MAX_RETRY_AFTER is raised, not retried
+  * a GET whose response stalls past the timeout is sent once more (#574)
   * at most MAX_IN_FLIGHT requests on the wire at once: tool calls run in
     worker threads so the server stays responsive (#92), and this cap is
     what keeps that from turning into a burst of parallel requests
@@ -373,7 +374,7 @@ class ToolCall:
     or goes away. The worker thread runs the tool body through `run()`, and
     every `GoodreadsClient` request made inside it checks the flag: before it
     waits for an in-flight slot, while it waits, once it holds one, and during
-    the 429/503 backoff. A set flag raises `CallCancelled` instead of sending.
+    the backoff before a retry. A set flag raises `CallCancelled` instead of sending.
     A request already on the wire is not interrupted; it finishes or hits the
     client's 30 s timeout, and its result is dropped.
     """
@@ -463,13 +464,19 @@ class GoodreadsClient:
             return self._client
 
     def _request(self, method: str, url: str, **kw) -> httpx.Response:
-        """GET with backoff on 429/503; nothing is sent for a cancelled call.
+        """Send, with backoff on 429/503; nothing is sent for a cancelled call.
 
         Each backoff waits at least what the response's `Retry-After` asks for.
         One asking for more than MAX_RETRY_AFTER is raised without a retry.
+
+        A GET that hits a read timeout is retried once, after the same backoff:
+        a Goodreads page that normally answers in a second sometimes sends
+        nothing for the whole timeout (#574). A second read timeout is raised,
+        as is one on a POST.
         """
         call = _current_call.get()
         delay = 1.0
+        timed_out = False
         for attempt in range(self.max_retries + 1):
             if call is None:
                 self._in_flight.acquire()
@@ -477,29 +484,36 @@ class GoodreadsClient:
                 call._take_slot(self._in_flight)
             try:
                 resp = self.client.request(method, url, **kw)
+            except httpx.ReadTimeout:
+                if method != "GET" or timed_out or attempt == self.max_retries:
+                    raise
+                timed_out = True
+                resp = None
             finally:
                 self._in_flight.release()
-            retry_after = _retry_after(resp)
-            if (
-                resp.status_code not in RATE_LIMIT_STATUSES
-                or attempt == self.max_retries
-                or retry_after > MAX_RETRY_AFTER
-            ):
-                resp.raise_for_status()
-                if _is_waf_challenge(resp):
-                    raise WAFChallenge(
-                        f"Goodreads returned a WAF JS challenge for {url!r} "
-                        "(HTTP 202). This path can't be fetched without a real "
-                        "browser; try an alternate endpoint (e.g. the .xml book "
-                        "page or JSON autocomplete)."
-                    )
-                if _is_sign_in_page(resp):
-                    raise LoginRequired(
-                        f"Goodreads redirected {url!r} to its sign-in page. "
-                        "This path now needs a login, which this read-only "
-                        "server does not do; try an alternate public endpoint."
-                    )
-                return resp
+            retry_after = 0.0  # a timed-out request has no Retry-After
+            if resp is not None:
+                retry_after = _retry_after(resp)
+                if (
+                    resp.status_code not in RATE_LIMIT_STATUSES
+                    or attempt == self.max_retries
+                    or retry_after > MAX_RETRY_AFTER
+                ):
+                    resp.raise_for_status()
+                    if _is_waf_challenge(resp):
+                        raise WAFChallenge(
+                            f"Goodreads returned a WAF JS challenge for {url!r} "
+                            "(HTTP 202). This path can't be fetched without a real "
+                            "browser; try an alternate endpoint (e.g. the .xml book "
+                            "page or JSON autocomplete)."
+                        )
+                    if _is_sign_in_page(resp):
+                        raise LoginRequired(
+                            f"Goodreads redirected {url!r} to its sign-in page. "
+                            "This path now needs a login, which this read-only "
+                            "server does not do; try an alternate public endpoint."
+                        )
+                    return resp
             pause = max(delay, retry_after) + random.uniform(0, 0.5)
             if call is None:
                 time.sleep(pause)

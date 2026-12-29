@@ -164,6 +164,56 @@ def test_request_guard_fires_if_the_retry_loop_never_runs():
         _client(handler, max_retries=-1).get("/anything")
 
 
+# ------------------------------------------------------------ read timeouts
+
+
+def _stalling(monkeypatch, stalls: int, **kw):
+    """A client whose first `stalls` requests hit a read timeout."""
+    attempts: list[int] = []
+    slept: list[float] = []
+    monkeypatch.setattr("goodreads_mcp.client.time.sleep", slept.append)
+
+    def handler(request):
+        attempts.append(1)
+        if len(attempts) <= stalls:
+            raise httpx.ReadTimeout("The read operation timed out", request=request)
+        return httpx.Response(200, text="ok")
+
+    return _client(handler, **kw), attempts, slept
+
+
+def test_request_retries_a_get_read_timeout_once(monkeypatch):
+    client, attempts, slept = _stalling(monkeypatch, 1)
+
+    assert client.get("/book/similar/1").text == "ok"
+    assert len(attempts) == 2
+    assert len(slept) == 1 and 1.0 <= slept[0] <= 1.5
+
+
+def test_request_raises_the_second_read_timeout(monkeypatch):
+    client, attempts, _ = _stalling(monkeypatch, 2)
+
+    with pytest.raises(httpx.ReadTimeout):
+        client.get("/book/similar/1")
+    assert len(attempts) == 2
+
+
+def test_request_does_not_retry_a_post_read_timeout(monkeypatch):
+    client, attempts, slept = _stalling(monkeypatch, 1)
+
+    with pytest.raises(httpx.ReadTimeout):
+        client._request("POST", "/graphql")
+    assert len(attempts) == 1 and slept == []
+
+
+def test_request_raises_a_read_timeout_with_no_retries_left(monkeypatch):
+    client, attempts, slept = _stalling(monkeypatch, 1, max_retries=0)
+
+    with pytest.raises(httpx.ReadTimeout):
+        client.get("/book/similar/1")
+    assert len(attempts) == 1 and slept == []
+
+
 # ------------------------------------------------------------ Retry-After
 
 

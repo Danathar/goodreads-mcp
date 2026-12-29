@@ -99,8 +99,8 @@ class OffLoopFastMCP(FastMCP):
     """A FastMCP whose plain `def` tools run in a worker thread.
 
     The MCP SDK calls a sync tool directly on the event loop, so while a tool
-    waited on Goodreads (30 s timeout, plus up to 7 s of 429/503 backoff) the
-    server could not answer a ping, act on a cancellation, or start another
+    waited on Goodreads (30 s timeout, one retry of a GET after a read timeout,
+    plus up to 7 s of backoff) the server could not answer a ping, act on a cancellation, or start another
     tool call (#92). Registering an async wrapper keeps the loop free. The
     functions themselves stay sync, so `compare_books` can call `get_book`
     and the offline tests call the bodies without an event loop. Cancelling
