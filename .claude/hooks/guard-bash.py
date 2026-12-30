@@ -150,7 +150,8 @@ A command can also run later than it is written (#572): a function's body when i
 called, a `trap` text at the end, a loop's body again on each pass. A change
 written after it reaches it then, so `f() { git diff HEAD; }; export
 GIT_EXTERNAL_DIFF=prog; f` runs prog. Each is checked a second time where the
-changes have been made. See `_run_later` and `_loops_twice`.
+changes have been made. See `_run_later` and `_loops_twice`. A `NAME=value` in
+front of a special builtin such as `exit` or `:` is such a change too (#578).
 
 Nothing here reasons across Bash tool calls. A call does not inherit the
 previous call's environment (verified on Claude Code 2.1.267: `export X=1` in
@@ -220,6 +221,15 @@ _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?\+?=")
 # `declare -x NAME`) and a half-read option list is a guard that disagrees with
 # bash in some other direction.
 _EXPORT_BUILTINS = frozenset({"export", "declare", "typeset", "readonly"})
+
+# The special builtins. A `NAME=value` in front of one can outlive it: a `trap`
+# text that runs as `exit` ends the shell or `eval` fails sees it, and in POSIX
+# mode it stays set for every later command. bash counts `source` with `.`.
+# See `_sets_for_a_call`.
+_SPECIAL_BUILTINS = frozenset(
+    {":", ".", "source", "break", "continue", "eval", "exec", "exit", "export"}
+    | {"readonly", "return", "set", "shift", "times", "trap", "unset"}
+)
 
 # Words that stand in front of a command's name without being the command:
 # the reserved words that open or continue a compound command, and the
@@ -2578,15 +2588,20 @@ def _run_later(command: str) -> tuple[set[str], list[str]]:
 def _sets_for_a_call(words: list[str], functions: set[str]) -> bool:
     """Whether a simple command puts a setting in front of the call of a
     function: `GIT_EXTERNAL_DIFF=prog f` hands it to every command in f. A
-    name with a `$` in it may be a function's, and an `eval` may call one."""
+    name with a `$` in it may be a function's.
+
+    A setting in front of a special builtin counts too (#578), as one that
+    stays set: `trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=prog exit` runs
+    prog. Whether POSIX mode is on is not worked out, so `X=1 :` counts without
+    it, the over-refusing reading."""
     # `time -p X=1 f` times the call with the setting in place.
     # So does `time -- X=1 f` or `coproc X=1 f`, and `X=1 command eval f` calls
     # f through the words in front of the name.
     words = list(itertools.dropwhile(lambda word: word in _BEFORE_A_COMMAND, words))
     settings = list(itertools.takewhile(_ASSIGNMENT_RE.match, words))
     name = "".join(_command_words(words[len(settings) :])[:1])
-    called = name in functions or name == "eval" or "$" in name
-    return bool(functions) and called and any(
+    called = name in functions or (bool(functions) and "$" in name)
+    return (called or name in _SPECIAL_BUILTINS) and any(
         _ASSIGNMENT_RE.match(word).group(1) not in SAFE_ENV for word in settings
     )
 
@@ -3368,7 +3383,8 @@ def _decide(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
                     "(`export NAME=value`, `declare -x`, `typeset -x`, "
                     "`readonly`, a bare `export NAME` a later command assigns "
                     "to, or any assignment after `set -a`), or a setting in "
-                    "front of the call of a function, "
+                    "front of the call of a function or of a special builtin "
+                    "(`NAME=value exit`, `eval`, `:`), "
                     "is in this command's environment, which is the "
                     "reach of a leading `NAME=value` written after the verb "
                     "instead of before it: `export GIT_EXTERNAL_DIFF=prog; "

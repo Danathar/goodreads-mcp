@@ -281,7 +281,10 @@ entry true. In the list, a guarded command is `pytest`, `git status`,
   or a `cd /tmp` before the call. A change made in a `trap` text counts for the
   functions too: `f() { git diff HEAD; }; trap 'cd /tmp; f' EXIT` is refused.
   Where the function is called is not worked out, so a change written after its
-  last call is refused too.
+  last call is refused too. A setting in front of a special shell builtin
+  (`exit`, `eval`, `:`, `source` and the like) counts as staying set, because
+  a `trap` text or POSIX mode can still see it: `trap 'git diff HEAD' EXIT;
+  GIT_EXTERNAL_DIFF=prog exit` is refused.
 - **here-document**: a here-document is a redirection, so one on a guarded
   command is refused, with a quoted delimiter (`<<'EOF'`) or a bare one. The
   first reading treats the body as command text, so harmless text there can be

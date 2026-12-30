@@ -395,8 +395,8 @@ _DENIED = [
     ("eval 'source x'; git log -1", "runs a file's text"),
     (". x; source y; git log -1", "`.` earlier in this string"),
     # A leading assignment or `time` keeps the file's assignments too
-    ("FOO=1 source x; git log -1", "runs a file's text"),
-    ("FOO=1 . x; git log -1", "runs a file's text"),
+    ("NO_COLOR=1 source x; git log -1", "runs a file's text"),
+    ("NO_COLOR=1 . x; git log -1", "runs a file's text"),
     ("time source x; git log -1", "runs a file's text"),
     ("time -p source x; git log -1", "runs a file's text"),
     ("time builtin source x; git log -1", "runs a file's text"),
@@ -1168,7 +1168,7 @@ _DENIED = [
     ("f() { git diff HEAD; }; g=f; $g x >.env", "written after a group"),
     ("exec {fd}<.env; git log --stdin", "runs no command"),
     ("exec -- <.env; git log --stdin", "runs no command"),
-    ("X=1 exec <.env; git log --stdin", "runs no command"),
+    ("NO_COLOR=1 exec <.env; git log --stdin", "runs no command"),
     ("exec -c <.env; git log --stdin", "runs no command"),
     ("exec -l <.env; git log --stdin", "runs no command"),
     ("exec -a name <.env; git log --stdin", "runs no command"),
@@ -1759,6 +1759,67 @@ _RUN_LATER_PERMITTED = [
 def test_a_change_made_before_a_command_runs_later_refuses_it(guard, command, fragment):
     reason = guard.decide(command, _ROOT)
     assert reason is not None and fragment in reason, reason
+
+
+# A setting in front of a special builtin stays set for a `trap` text, and in
+# POSIX mode for every later command (#578).
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"set -o posix; GIT_EXTERNAL_DIFF=./m {builtin}; git diff HEAD"
+        for builtin in (
+            ":",
+            ". ./x",
+            "source ./x",
+            "break",
+            "continue",
+            "eval true",
+            "exec",
+            "exit",
+            "export",
+            "readonly",
+            "return",
+            "set -- a",
+            "shift",
+            "times",
+            "trap - INT",
+            "unset x",
+        )
+    ]
+    + [
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m exit",
+        "trap 'git diff HEAD' ERR; GIT_EXTERNAL_DIFF=./m eval false",
+        "trap 'git diff HEAD' EXIT; if true; then GIT_EXTERNAL_DIFF=./m exit 1; fi",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m builtin exit",
+        "for i in 1 2; do git diff HEAD; GIT_EXTERNAL_DIFF=./m :; done",
+        # A safe setting, beside a risky one or after it, does not undo it.
+        "NO_COLOR=1 GIT_EXTERNAL_DIFF=./m :; git diff HEAD",
+        "GIT_EXTERNAL_DIFF=./m NO_COLOR=1 :; git diff HEAD",
+        "GIT_EXTERNAL_DIFF=./m :; NO_COLOR=1 :; git diff HEAD",
+        "trap 'git diff HEAD' EXIT; export GIT_EXTERNAL_DIFF=./m; NO_COLOR=1 exit",
+    ],
+)
+def test_a_setting_in_front_of_a_special_builtin_stays_set(guard, command):
+    reason = guard.decide(command, _ROOT)
+    assert reason is not None and "exported earlier" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "trap 'git log -1' EXIT; exit 1",
+        "trap 'git log -1' EXIT; NO_COLOR=1 exit",
+        "set -o posix; NO_COLOR=1 :; git log -1",
+        "git log -1; FOO=1 :",
+        "trap 'rm -f x' EXIT; git log -1; FOO=1 exit",
+        # Not in front of a special builtin.
+        "FOO=1 echo exit; git log -1",
+        "echo FOO=1 :; git log -1",
+        "FOO=1 $EDITOR; git log -1",
+    ],
+)
+def test_a_harmless_setting_or_builtin_is_left_alone(guard, command):
+    assert guard.decide(command, _ROOT) is None
 
 
 @pytest.mark.parametrize(
