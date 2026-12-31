@@ -131,9 +131,9 @@ def test_no_dependency_brings_a_cache():
 
 
 def test_mcp_stays_below_2_while_the_server_imports_fastmcp():
-    assert "`mcp[cli]>=1.21.1,<2` in `pyproject.toml`" in ROADMAP
+    assert "`mcp[cli]>=1.30.0,<2` in `pyproject.toml`" in ROADMAP
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
-    assert "mcp[cli]>=1.21.1,<2" in dependencies, f"the mcp pin moved ({dependencies}): update docs/roadmap.md"
+    assert "mcp[cli]>=1.30.0,<2" in dependencies, f"the mcp pin moved ({dependencies}): update docs/roadmap.md"
     imports = {
         node.module
         for node in ast.walk(ast.parse((PACKAGE / "server.py").read_text()))
