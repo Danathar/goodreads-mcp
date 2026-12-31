@@ -47,7 +47,7 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Run tests with coverage gate
-        run: pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-report=json --cov-fail-under=55
+        run: pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-report=json --cov-fail-under=95
 
       - name: Check every branch outcome is taken by a test
         run: python scripts/check_branch_coverage.py coverage.json
@@ -55,13 +55,8 @@ jobs:
       # pyproject.toml's lower bounds are a promise too: an installer keeps an
       # older mcp or httpx that already satisfies them (#207). Resolve every
       # direct dependency to its floor in a separate environment and run the
-      # offline suite there (#234). The warning filter covers mcp 1.14-1.29
-      # with pydantic-settings 2.15, which prints a harmless
-      # IncompleteFieldDefinitionWarning at import (see #220); drop it once
-      # the mcp floor is 1.30 or newer.
+      # offline suite there (#234).
       - name: Run tests against the declared dependency floors
-        env:
-          PYTHONWARNINGS: "ignore:Field 'lifespan' has an incomplete definition"
         run: |
           python -m pip install uv==0.12.19
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/floor"
@@ -105,8 +100,6 @@ jobs:
 
       - name: Run the offline suite on the newest Python
         run: pytest -q -p no:cacheprovider --ignore=tests/e2e -W error::DeprecationWarning
-        env:
-          PYTHONWARNINGS: "ignore:Field 'lifespan' has an incomplete definition"
 
   # Mutation gate on the lines a pull request changes (#408). Coverage is 100%,
   # yet small deliberate breakages of changed code (a comparison swapped, a

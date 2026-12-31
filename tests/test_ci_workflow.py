@@ -15,7 +15,7 @@ passes it. Edited in both, these survived the full suite:
   blocking gate and quotes this exact flag.
 - **`--cov=goodreads_mcp`** in the coverage-gate step. `--cov-fail-under` on
   its own does nothing: pytest-cov never starts measuring, so there is no total
-  to compare, and the run passes whatever the coverage is. The 55% gate that
+  to compare, and the run passes whatever the coverage is. The 95% gate that
   seven prose files quote would be gone.
 
 So both steps are **run**, with the reader and runner in
@@ -157,7 +157,7 @@ def _gate_flags() -> list[str]:
 
 
 def test_the_gate_measures_the_package_the_wheel_ships():
-    """`--cov` names what the 55% is a share of; anything else makes the number mean something else."""
+    """`--cov` names what the 95% is a share of; anything else makes the number mean something else."""
     measured = [flag.split("=", 1)[1] for flag in _gate_flags() if flag.startswith("--cov=")]
     assert measured == list(_PACKAGES), f"the gate measures {measured}; the wheel ships {_PACKAGES}"
 

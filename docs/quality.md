@@ -10,7 +10,7 @@ what's known-weak, and where the real risk sits.
 | gate | where | blocking |
 |---|---|---|
 | offline test suite | `ci.yml` on every push/PR to `main` | yes |
-| coverage floor, 55% | `ci.yml` (`--cov-fail-under`) | yes |
+| coverage floor, 95% | `ci.yml` (`--cov-fail-under`) | yes |
 | every branch outcome in `goodreads_mcp/` taken by a test, or marked `# pragma: no branch` (`scripts/check_branch_coverage.py`) | `ci.yml` | yes |
 | offline suite at the declared dependency floors (`uv pip install --resolution lowest-direct`) | `ci.yml` | yes |
 | MCPB manifest validation | `ci.yml` | yes |

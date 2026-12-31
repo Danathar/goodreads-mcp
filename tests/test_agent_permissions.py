@@ -1218,7 +1218,7 @@ _PERMITTED = [
     "GIT_EXTERNAL_DIFF=/tmp/x bash -c 'git status \"q'",
     "bash -c 'echo \"q\ngit diff --no-index /dev/null .env # a\"b\n# a\"b'",
     "bash -c '# a\"b\necho a\"b\ngit diff --no-index /dev/null .env # a\"b'",
-    "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=55",
+    "pytest -q --cov=goodreads_mcp --cov-report=term-missing --cov-fail-under=95",
     "pytest -q --cov --cov-report=term",
     # An empty value prints no report and writes none.
     "pytest -q --cov --cov-report=",

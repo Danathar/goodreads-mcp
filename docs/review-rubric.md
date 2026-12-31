@@ -69,7 +69,7 @@ This is where this project actually breaks, so it gets the most weight.
 - [ ] Offline fixture test covering the new shape, so the next regression is
       caught by `pytest -q`.
 - [ ] Live test added for a new tool.
-- [ ] Coverage gate (55%) still passes.
+- [ ] Coverage gate (95%) still passes.
 
 ## 6. Housekeeping
 

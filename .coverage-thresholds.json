@@ -1,7 +1,7 @@
 {
   "tool": "pytest-cov",
   "scope": "goodreads_mcp",
-  "min_line_coverage_percent": 55,
+  "min_line_coverage_percent": 95,
   "gate_source": ".github/workflows/ci.yml (--cov-fail-under), mirrored here, in .github/auto-qa-tuning.json and in every doc that quotes it; tests/test_coverage_thresholds.py fails if any copy disagrees",
   "measured_percent": 100,
   "measured_at": "2026-09-20 (9cfcf92)",

@@ -51,7 +51,7 @@ Offline fixture tests in `tests/`, a live test in
 `tests/e2e/test_smoke_live.py`. Add the tool to the producer or non-producer
 list in `tests/test_book_id_chaining.py`, which feeds every emitted `book_id`
 back into every tool that takes one; a tool that takes a `book_id` also moves
-that file's pinned consumer list. CI runs `pytest -q --cov-fail-under=55`.
+that file's pinned consumer list. CI runs `pytest -q --cov-fail-under=95`.
 It also fails on a branch outcome in `goodreads_mcp/` that no test takes, unless
 it carries the no-branch pragma (see AGENTS.md, Testing).
 A new live test changes the skipped count in the offline-tests row of
