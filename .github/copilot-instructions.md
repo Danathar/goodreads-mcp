@@ -20,7 +20,7 @@ Full guidance lives in [AGENTS.md](../AGENTS.md). The essentials, inline:
   runtime in `client.graphql_config` so rotations self-heal.
 - **Don't increase request rate.** Single shared client, exponential backoff on
   429/503, browser-faithful headers.
-- **Tests:** `pytest -q` is offline and fixture-based (CI runs it with a 55%
+- **Tests:** `pytest -q` is offline and fixture-based (CI runs it with a 95%
   coverage gate). CI also fails on a branch outcome in the package that no
   test takes, unless it carries the no-branch pragma (see AGENTS.md).
   `GOODREADS_LIVE=1 pytest tests/e2e -v` hits the network — run it whenever you change parsing.

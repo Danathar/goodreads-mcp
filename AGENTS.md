@@ -215,7 +215,7 @@ pytest -q                                  # offline, fixture-based; what CI run
 GOODREADS_LIVE=1 pytest tests/e2e -v       # live, hits real Goodreads
 ```
 
-CI enforces `--cov-fail-under=55` on `goodreads_mcp`.
+CI enforces `--cov-fail-under=95` on `goodreads_mcp`.
 
 CI also fails when any branch outcome in `goodreads_mcp/` is taken by no test
 (`scripts/check_branch_coverage.py`), so `pytest -q` can pass and CI still
