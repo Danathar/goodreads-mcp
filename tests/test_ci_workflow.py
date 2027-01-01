@@ -145,6 +145,21 @@ def test_the_quality_doc_quotes_the_flags_the_floor_step_passes(floor_run):
         )
 
 
+# The first uv release fixed for GHSA-hq85-5cpj-mr62.
+_OLDEST_SAFE_UV = (0, 13, 4)
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "merge-queue.yml"])
+def test_the_floor_step_pins_a_uv_release_with_the_certificate_fix(name):
+    """Older uv releases trust a certificate authority whose keys were stolen."""
+    workflow = _workflow_steps.Workflow(_ROOT / ".github" / "workflows" / name, job="test")
+    pins = re.findall(r"\buv==(\d+)\.(\d+)\.(\d+)", workflow.body(_FLOOR_STEP))
+    assert pins, f"{name} installs uv without an exact version pin"
+    for pin in pins:
+        version = tuple(int(part) for part in pin)
+        assert version >= _OLDEST_SAFE_UV, f"{name} pins uv {version}, older than {_OLDEST_SAFE_UV}"
+
+
 # --------------------------------------------------------------------------
 # The coverage-gate step
 # --------------------------------------------------------------------------
