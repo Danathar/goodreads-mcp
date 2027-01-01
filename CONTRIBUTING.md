@@ -71,6 +71,10 @@ it. Everything runs in [`release.yml`](.github/workflows/release.yml):
    is on `main`: run it from `main` in "Use workflow from", or it stops before
    doing anything.
 
+   The run then waits: the PyPI deployment needs a reviewer, so PyPI and
+   the MCP registry are not updated until the owner opens the run, chooses
+   "Review deployments" and approves. GitHub fails an approval left for 30 days.
+
 The scheduled run does nothing until the repository variable
 `AUTO_RELEASE_ENABLED` is `true`; a run by hand always proceeds. A release is
 skipped when nothing under `goodreads_mcp/` changed since the last release;
