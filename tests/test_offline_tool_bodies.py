@@ -23,7 +23,7 @@ import httpx
 import pytest
 
 from goodreads_mcp import server
-from goodreads_mcp.client import BASE, GoodreadsClient
+from goodreads_mcp.client import BASE, GoodreadsClient, GraphQLError
 from tests._graphql_selection import prune, selection
 
 
@@ -685,6 +685,20 @@ def test_get_reviews_accepts_a_zero_limit(monkeypatch):
     assert (result["returned"], result["reviews"]) == (0, [])
 
 
+def test_get_reviews_reads_null_edges_as_no_reviews(monkeypatch):
+    graphql = _Graphql(
+        {
+            server._Q_BOOK_BY_LEGACY: [_reviews_book_response()],
+            server._Q_REVIEWS: [{"getReviews": {"edges": None, "pageInfo": None}}],
+        }
+    )
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+
+    result = server.get_reviews("1", limit=5)
+
+    assert (result["reviews"], result["has_more"]) == ([], False)
+
+
 def test_get_reviews_pages_with_the_next_token(monkeypatch):
     graphql = _Graphql(
         {
@@ -1179,6 +1193,9 @@ def test_popular_books_asks_for_the_whole_year_by_default(monkeypatch):
 
     (variables,) = graphql.variables_for(server._Q_TOP_LIST)
     assert variables["name"] == "works-by-release-date-2024"
+    # The all-time, worldwide chart. Goodreads' other values are other charts.
+    assert variables["period"] == "A"
+    assert variables["location"] == "ALL"
     assert variables["after"] is None
     assert variables["limit"] == server._POPULAR_PAGE_SIZE
     assert result == {
@@ -1238,6 +1255,16 @@ def test_popular_books_accepts_the_edges_of_the_four_digit_range(year, monkeypat
     monkeypatch.setattr(server.gr, "graphql", graphql)
 
     assert server.popular_books(year, limit=1)["year"] == year
+
+
+def test_popular_books_does_not_call_another_failure_a_missing_chart(monkeypatch):
+    def graphql(query, variables):
+        raise GraphQLError([{"path": ["getTopList"], "errorType": "INTERNAL_ERROR"}])
+
+    monkeypatch.setattr(server.gr, "graphql", graphql)
+
+    with pytest.raises(GraphQLError, match="INTERNAL_ERROR"):
+        server.popular_books(2024)
 
 
 def test_popular_books_rejects_a_negative_limit(monkeypatch):
@@ -1515,6 +1542,15 @@ def test_compare_books_ranks_by_rating_and_computes_polarization(monkeypatch):
     assert high["pct_critical"] == 0.0
 
 
+def test_compare_books_carries_each_book_s_own_figures_over(monkeypatch):
+    source = _compared("1", 3.0, {"1": 1, "2": 1, "3": 0, "4": 4, "5": 4})
+    monkeypatch.setattr(server, "get_book", lambda bid: source)
+
+    (book,) = server.compare_books(["1"])["books"]
+
+    assert book == {**source, "pct_positive": 80.0, "pct_critical": 20.0}
+
+
 def test_compare_books_reports_no_percentages_without_a_histogram(monkeypatch):
     monkeypatch.setattr(server, "get_book", lambda bid: _compared(bid, 4.0, None))
 
@@ -1672,6 +1708,11 @@ def test_client_builds_its_transport_once_and_points_it_at_goodreads():
     transport = client.client
     try:
         assert str(transport.base_url) == BASE
+        # Without these httpx introduces itself as "python-httpx" and accepts
+        # anything, which is not how a browser asks for a page.
+        assert transport.headers["User-Agent"].startswith("Mozilla/5.0 ")
+        assert transport.headers["Accept"].startswith("text/html,")
+        assert transport.headers["Accept-Language"] == "en-US,en;q=0.9"
         # A second access must hand back the same client, not a fresh one.
         assert client.client is transport
     finally:

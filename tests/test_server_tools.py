@@ -176,6 +176,89 @@ def test_get_book_exposes_all_series_and_richer_fields(monkeypatch):
     assert book["review_languages"] == {"eng": 10, "spa": 2}
 
 
+def test_get_book_copies_each_edition_and_review_figure_under_its_own_name(monkeypatch):
+    apollo = {
+        "Book:1": {
+            "legacyId": 1,
+            "title": "A Book",
+            "titleComplete": "A Book: Complete",
+            "work": {"stats": {"ratingsCount": 10, "textReviewsCount": 3}},
+            "details": {
+                "numPages": 374,
+                "format": "Hardcover",
+                "publisher": "A Press",
+                "publicationTime": 1600396415413,
+            },
+            "bookSeries": [
+                {"userPosition": "1", "series": {"title": "Main Series"}},
+                {"userPosition": "7", "series": {"title": "Shared World"}},
+            ],
+        }
+    }
+    monkeypatch.setattr(server, "_fetch_book_apollo", lambda book_id: apollo)
+
+    book = server.get_book("1")
+
+    wanted = {
+        "title": "A Book: Complete",
+        "text_reviews_count": 3,
+        "pages": 374,
+        "format": "Hardcover",
+        "publisher": "A Press",
+        "publication_time": 1600396415413,
+        # The position belongs to the series named in "series", the first one.
+        "series": "Main Series",
+        "series_position": "1",
+    }
+    assert {name: book.get(name) for name in wanted} == wanted
+
+
+def test_get_book_without_a_root_field_skips_titled_entries_that_are_not_books(
+    monkeypatch,
+):
+    apollo = {
+        "Series:5": {"title": "A Series", "webUrl": "https://example.test/series/5"},
+        "Book:1": {"legacyId": 1, "title": "A Book"},
+    }
+    monkeypatch.setattr(server, "_fetch_book_apollo", lambda book_id: apollo)
+
+    assert server.get_book("1")["title"] == "A Book"
+
+
+def test_get_book_skips_a_genre_edge_whose_genre_is_null(monkeypatch):
+    apollo = {
+        "Book:1": {
+            "legacyId": 1,
+            "title": "A Book",
+            "bookGenres": [{"genre": None}, {"genre": {"name": "Fantasy"}}],
+        }
+    }
+    monkeypatch.setattr(server, "_fetch_book_apollo", lambda book_id: apollo)
+
+    assert server.get_book("1")["genres"] == ["Fantasy"]
+
+
+def test_book_ids_tolerates_a_membership_whose_series_is_null():
+    ids = server._book_ids({"legacyId": 1, "bookSeries": [{"series": None}]})
+
+    assert ids["series_memberships"] == [{"id": None, "title": None, "url": None}]
+
+
+@pytest.mark.parametrize("connection", [None, {"edges": None}])
+def test_paginated_graphql_edges_reads_a_null_connection_as_empty(
+    monkeypatch, connection
+):
+    monkeypatch.setattr(
+        server.gr, "graphql", lambda query, variables: {"connection": connection}
+    )
+
+    edges, has_more, total, cut_short = server._paginated_graphql_edges(
+        "query", "connection", {}, 5
+    )
+
+    assert (edges, has_more, total, cut_short) == ([], False, None, False)
+
+
 def test_get_book_rejects_negative_language_limit(monkeypatch):
     apollo = {"Book:1": {"legacyId": 1, "title": "A Book"}}
     monkeypatch.setattr(server, "_fetch_book_apollo", lambda book_id: apollo)
