@@ -145,6 +145,14 @@ def test_parse_appsync_config_picks_prod():
     assert endpoint == "https://prod.appsync-api.us-east-1.amazonaws.com/graphql"
 
 
+def test_appsync_parsers_find_prod_when_other_environments_follow_it():
+    others = BUNDLE.replace("prod", "beta").replace('"Prod"', '"Beta"')
+    endpoint = "https://prod.appsync-api.us-east-1.amazonaws.com/graphql"
+
+    assert parse_appsync_endpoint(BUNDLE + others) == endpoint
+    assert parse_appsync_config(BUNDLE + others) == (endpoint, "da2-prodkey0000000000000000")
+
+
 def test_parse_appsync_config_falls_back_to_first_pair():
     no_prod = BUNDLE.replace('"shortName":"Prod"', '"shortName":"Staging"')
     endpoint, key = parse_appsync_config(no_prod)
@@ -471,6 +479,9 @@ def test_waf_not_flagged_on_normal_202():
 
 def test_waf_not_flagged_on_json_202():
     assert _is_waf_challenge(_resp(202, "{}", content_type="application/json")) is False
+    # Data that only mentions a marker is not the challenge page.
+    quoted = json.dumps({"description": "challenge-container"})
+    assert _is_waf_challenge(_resp(202, quoted, content_type="application/json")) is False
 
 
 def test_request_raises_on_waf_challenge():

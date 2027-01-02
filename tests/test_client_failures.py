@@ -222,7 +222,7 @@ def _http_date(seconds_from_now: float) -> str:
     return email.utils.format_datetime(when, usegmt=True)
 
 
-def _retry_after_attempts(monkeypatch, status: int, retry_after: str):
+def _retry_after_attempts(monkeypatch, status: int, retry_after: str | bytes):
     """One `status` carrying `retry_after`, then a 200. Returns (attempts, slept)."""
     slept: list[float] = []
     monkeypatch.setattr("goodreads_mcp.client.time.sleep", slept.append)
@@ -327,8 +327,9 @@ def test_request_honours_a_retry_after_http_date_in_any_zone(monkeypatch, offset
 
 @pytest.mark.parametrize(
     "retry_after",
-    ["soon", "Wed, 21 Oct 2015 07:28:00 GMT"],
-    ids=["unreadable", "date-in-the-past"],
+    # A superscript two counts as a digit for str.isdigit, but not for float().
+    ["soon", "Wed, 21 Oct 2015 07:28:00 GMT", "\u00b2".encode("latin-1")],
+    ids=["unreadable", "date-in-the-past", "digit-that-is-not-a-number"],
 )
 def test_request_falls_back_to_plain_backoff_for_a_useless_retry_after(
     monkeypatch, retry_after
