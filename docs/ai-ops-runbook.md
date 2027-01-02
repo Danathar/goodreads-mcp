@@ -364,6 +364,9 @@ it after its checks and review. A major update, or a digest update (the commit
 behind an unchanged version moved), has no such label and waits for a person.
 For a digest update, find out upstream why the tag moved before merging: the
 three-day wait counts from the original release and does not hold it back.
+For Renovate pull requests here, this is stricter than the "Routine updates" case
+in [Owner's standing decisions](../AGENTS.md#owners-standing-decisions), and this
+rule applies.
 
 **No pull request ever appears?** Look for the "Dependency Dashboard" issue
 Renovate keeps in this repository. It lists updates that are waiting. If there
@@ -381,8 +384,16 @@ Check first that each changed `uses:` line still has a full SHA and a `# vN`
 comment (`tests/test_action_pins.py` fails the PR if not), and that the new
 version is the one you expect for that action. `release.yml` and `ai-fix.yml`
 hold `contents: write`; read the upstream release notes for any action they
-call before merging. If a bump breaks a workflow, close the PR and pin the
-previous SHA; Renovate will propose the next version.
+call before merging.
+
+**A bump breaks a workflow?** Do not close the routine pull request: Renovate can
+open a closed grouped pull request again with the same version, with the
+`hive-review` label, and the hive may then merge it. Remove the label and leave
+the pull request open until a newer release of that action replaces the bad one
+in it; the other updates in the group wait too. Then check it and add the label
+back. If the bump already merged, pin the previous SHA and its `# vN` comment in
+a pull request, then do the same with the next pull request Renovate opens for
+that bad version.
 
 ## A scheduled run did not fire
 
