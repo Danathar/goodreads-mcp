@@ -29,6 +29,8 @@ CONTRIBUTING.md
 .editorconfig
 .gitignore
 .mcpbignore
+# Tells Renovate how to update the pinned actions; nothing at run time reads it.
+renovate.json
 # The MCP registry listing (#180); the bundle is installed from the release
 # page, not the registry, so it has no use for the file.
 server.json

@@ -11,7 +11,7 @@ The runbook's "A release run refused" table is held to `release.yml` the same
 way: the steps it names, their order, the messages it quotes, the schedule and
 the inputs it tells the maintainer to use.
 
-"Dependabot action updates" is held to `.github/dependabot.yml` and to the
+"Renovate action updates" is held to `renovate.json` and to the
 workflows that hold `contents: write`, and "A scheduled run did not fire" to
 the workflows that carry a `schedule:` trigger, their cron times and the
 dispatch inputs its commands pass.
@@ -190,37 +190,39 @@ def test_the_release_section_names_the_workflow_its_schedule_and_the_tag_step():
 
 
 # --------------------------------------------------------------------------
-# "Dependabot action updates": what dependabot.yml asks for
+# "Renovate action updates": what renovate.json asks for
 # --------------------------------------------------------------------------
 #
-# The section tells a maintainer what a normal Dependabot pull request looks
-# like (one a week, grouped, prefixed `ci`) and which workflows' bumps need the
-# upstream release notes read because they can write to the repository. Change
-# the cadence, drop the group, or grant a third workflow `contents: write`, and
-# the runbook describes a different repository with nothing failing.
+# The section tells a maintainer what a normal Renovate pull request looks
+# like (routine ones weekly and grouped, prefixed `ci`) and which workflows'
+# bumps need the upstream release notes read because they can write to the
+# repository. Change the cadence, drop the group, or grant a third workflow
+# `contents: write`, and the runbook describes a different repository with
+# nothing failing.
 
-_DEPENDABOT = _ROOT / ".github" / "dependabot.yml"
-_CADENCE = {"daily": "a day", "weekly": "a week", "monthly": "a month"}
+_RENOVATE = _ROOT / "renovate.json"
+_CADENCE = {"schedule:daily": "a day", "schedule:weekly": "a week", "schedule:monthly": "a month"}
 
 
 def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def test_the_dependabot_section_states_what_dependabot_yml_asks_for():
-    config = _DEPENDABOT.read_text(encoding="utf-8")
-    section = _flat(_section(_RUNBOOK.read_text(encoding="utf-8"), "Dependabot action updates"))
-    assert section.startswith("[`.github/dependabot.yml`](../.github/dependabot.yml) asks for one grouped pull request ")
-    interval = re.search(r"^      interval: (\w+)\s*$", config, re.M)
-    assert interval and interval.group(1) in _CADENCE, "dependabot.yml no longer sets a schedule interval this test reads"
-    assert f"one grouped pull request {_CADENCE[interval.group(1)]}," in section
-    assert re.search(r'^    groups:\n      [\w-]+:\n        patterns:\n          - "\*"$', config, re.M), (
-        "dependabot.yml no longer groups every action into one pull request"
-    )
-    assert "covering every GitHub Action the workflows `uses:`" in section
-    prefix = re.search(r'^      prefix: "([^"]+)"$', config, re.M)
-    assert prefix, "dependabot.yml no longer sets a commit-message prefix"
-    assert f"with commit prefix `{prefix.group(1)}`." in section
+def test_the_renovate_section_states_what_renovate_json_asks_for():
+    config = json.loads(_RENOVATE.read_text(encoding="utf-8"))
+    section = _flat(_section(_RUNBOOK.read_text(encoding="utf-8"), "Renovate action updates"))
+    assert section.startswith("[`renovate.json`](../renovate.json) asks for one grouped pull request ")
+    cadence = [_CADENCE[preset] for preset in config["extends"] if preset in _CADENCE]
+    assert len(cadence) == 1, "renovate.json no longer extends a schedule preset this test reads"
+    assert f"one grouped pull request {cadence[0]} for routine updates" in section
+    rules = config["packageRules"]
+    (grouped,) = [rule for rule in rules if "groupName" in rule]
+    assert grouped["matchUpdateTypes"] == ["minor", "patch"]
+    (label,) = grouped["labels"]
+    assert f"the `{label}` label" in section
+    assert f"{grouped['minimumReleaseAge'].split()[0]} days old" in section
+    (prefix,) = [rule["semanticCommitType"] for rule in rules if "semanticCommitType" in rule]
+    assert f"with commit prefix `{prefix}`." in section
     assert "(`tests/test_action_pins.py` fails the PR if not)" in section
     assert (_ROOT / "tests" / "test_action_pins.py").is_file()
 
@@ -232,8 +234,8 @@ def _grants_contents_write(path: Path) -> bool:
     )
 
 
-def test_the_dependabot_section_names_every_workflow_that_can_write_contents():
-    section = _flat(_section(_RUNBOOK.read_text(encoding="utf-8"), "Dependabot action updates"))
+def test_the_renovate_section_names_every_workflow_that_can_write_contents():
+    section = _flat(_section(_RUNBOOK.read_text(encoding="utf-8"), "Renovate action updates"))
     match = re.search(r"((?:`[\w.-]+\.ya?ml`(?:, | and )?)+) hold `contents: write`", section)
     assert match, "the section no longer says which workflows hold `contents: write`"
     named = sorted(re.findall(r"`([\w.-]+\.ya?ml)`", match.group(1)))
