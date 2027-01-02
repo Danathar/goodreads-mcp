@@ -121,7 +121,7 @@
   joined: tests/test_ai_ops_runbook.py
 ## Agent audit trail is red
   joined: tests/test_ai_ops_runbook.py
-## Dependabot action updates
+## Renovate action updates
   joined: tests/test_ai_ops_runbook.py
 ## A scheduled run did not fire
   joined: tests/test_ai_ops_runbook.py

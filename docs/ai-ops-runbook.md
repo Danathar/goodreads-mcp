@@ -3,7 +3,7 @@
 This is for the maintainer. For each automated signal this repository has
 today, it says how you notice it, what to check first, and what to do. It
 covers only what is on `main` now: the workflows under
-[`.github/workflows/`](../.github/workflows/), the Dependabot config, the
+[`.github/workflows/`](../.github/workflows/), the Renovate config, the
 `PreToolUse` guard under [`.claude/hooks/`](../.claude/hooks/guard-bash.py), and
 the pull requests the Hive agents open (see [maintenance.md](maintenance.md)).
 [`merge-queue.yml`](../.github/workflows/merge-queue.yml) has no section: it
@@ -24,7 +24,7 @@ ones that change something say so.
 | An agent pull request that is wrong or unwanted | [An agent PR misbehaves](#an-agent-pr-misbehaves) |
 | A `guard-bash` denial in a Claude Code session | [`guard-bash` refusals](#guard-bash-refusals) |
 | A red `Agent audit trail` run | [Agent audit trail is red](#agent-audit-trail-is-red) |
-| A Dependabot pull request | [Dependabot action updates](#dependabot-action-updates) |
+| A Renovate pull request | [Renovate action updates](#renovate-action-updates) |
 | A scheduled run that never appeared | [A scheduled run did not fire](#a-scheduled-run-did-not-fire) |
 
 ## Nightly drift issue
@@ -350,26 +350,29 @@ For the 500 cap, re-run with a later `since`. That run covers only the newer
 part, so also read the older part some other way before you call the window
 audited. The workflow takes no end date.
 
-## Dependabot action updates
+## Renovate action updates
 
-[`.github/dependabot.yml`](../.github/dependabot.yml) asks for one grouped pull
-request a week, covering every GitHub Action the workflows `uses:`, with commit
-prefix `ci`. Every `uses:` is pinned to a 40-character SHA with a `# vN`
-comment, and Dependabot moves both together. It proposes an action release only
-once the release is three days old (`cooldown`), so a compromised release has
-time to be found and pulled before it can merge.
+[`renovate.json`](../renovate.json) asks for one grouped pull request a week
+for routine updates (minor and patch) of the GitHub Actions the workflows
+`uses:`, with commit prefix `ci`. Every `uses:` is pinned to a 40-character SHA
+with a `# vN` comment, and Renovate moves both together. It proposes an action
+release only once the release is 3 days old (`minimumReleaseAge`), so a
+compromised release has time to be found and pulled before it can merge.
 
-**No pull request ever appears?** This repository is a fork, and GitHub does not
-run Dependabot version updates on a fork until they are enabled in the fork
-itself: Insights, Dependency graph, Dependabot in the web UI (repository admin;
-the API does not expose it). Committing `dependabot.yml` is not enough. That
-page also shows the log of the last run, which says why a run opened nothing.
-Until the switch is on, bump the pinned actions by hand. The switch was turned
-on for this fork, and the first grouped run opened #389 on 2026-10-15, which
-merged (#365).
+The routine pull request carries the `hive-review` label, so the hive may merge
+it after its checks and review. A major update, or a digest update (the commit
+behind an unchanged version moved), has no such label and waits for a person.
+For a digest update, find out upstream why the tag moved before merging: the
+three-day wait counts from the original release and does not hold it back.
+
+**No pull request ever appears?** Look for the "Dependency Dashboard" issue
+Renovate keeps in this repository. It lists updates that are waiting. If there
+is no such issue, check that the Renovate app has access to this repository
+(repository admin). This repository is a fork, and `forkProcessing` in
+`renovate.json` is what keeps Renovate from skipping it.
 
 ```bash
-gh pr list --author app/dependabot --state open
+gh pr list --author app/renovate --state open
 gh pr diff <number>
 gh pr checks <number>
 ```
@@ -378,9 +381,8 @@ Check first that each changed `uses:` line still has a full SHA and a `# vN`
 comment (`tests/test_action_pins.py` fails the PR if not), and that the new
 version is the one you expect for that action. `release.yml` and `ai-fix.yml`
 hold `contents: write`; read the upstream release notes for any action they
-call before merging. A bump is a workflow change, so a person reads it like any
-other ([review-rubric.md](review-rubric.md)). If a bump breaks a workflow, close
-the PR and pin the previous SHA; Dependabot will propose the next version.
+call before merging. If a bump breaks a workflow, close the PR and pin the
+previous SHA; Renovate will propose the next version.
 
 ## A scheduled run did not fire
 

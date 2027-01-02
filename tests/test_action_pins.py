@@ -4,8 +4,8 @@
 tag can be moved by whoever controls the action's repository, and the next run
 here would execute the new code with no diff in this repo. #264 pinned all of
 them to the commit each tag pointed to, with the tag kept as a trailing
-`# vN` comment, and #263 added `.github/dependabot.yml` so the pins get bump
-proposals instead of freezing.
+`# vN` comment, and #263 added bump proposals so the pins do not freeze. Those
+came from Dependabot until #593 moved them to Renovate (`renovate.json`).
 
 Nothing checked either half (#265). A new step written the usual way
 (`uses: actions/cache@v4`) passed the suite, and so did a hand bump that moved
@@ -19,6 +19,7 @@ fails rather than slipping past.
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -26,7 +27,7 @@ from pathlib import Path
 import _workflow_steps
 
 _ROOT = Path(__file__).resolve().parents[1]
-_DEPENDABOT = _ROOT / ".github" / "dependabot.yml"
+_RENOVATE = _ROOT / "renovate.json"
 
 _USES = re.compile(r"^\s*(?:- )?uses:")
 # Workflows that call no action on purpose, and why. Each one is listed by name
@@ -102,79 +103,88 @@ def test_one_commit_never_carries_two_tag_comments():
     assert not {sha: t for sha, t in tags.items() if len(t) > 1}
 
 
-def _dependabot_updates(text: str) -> list[dict[str, str]]:
-    """Each `updates:` entry's top-level scalar keys, read by indentation."""
-    assert re.search(r"^version: 2\s*$", text, re.M), "dependabot.yml must declare version: 2"
-    body = text.split("\nupdates:\n", 1)[1]
-    entries: list[dict[str, str]] = []
-    for line in body.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        item = re.match(r"^  - (\S+): (.+)$", line)
-        field = re.match(r"^    ([a-z-]+): (.+)$", line)
-        if item:
-            entries.append({item.group(1): item.group(2).strip().strip("\"'")})
-        elif field and entries:
-            entries[-1][field.group(1)] = field.group(2).strip().strip("\"'")
-        elif not line.startswith(" "):
-            break
-    return entries
+# Renovate's settings are read here as Renovate applies them: every matching
+# packageRules entry in order, a later one overriding an earlier one. Only the
+# keys and matchers listed below are understood. Anything else fails, because a
+# key such as `ignoreDeps` or `matchPackageNames` could leave some actions out.
+_TOP_KEYS = {"$schema", "extends", "forkProcessing", "enabledManagers", "semanticCommits", "packageRules"}
+_MATCHERS = {"matchManagers": "manager", "matchUpdateTypes": "updateType", "matchDepTypes": "depType"}
+_SETTINGS = {"description", "enabled", "groupName", "minimumReleaseAge", "labels", "semanticCommitType", "semanticCommitScope"}
+_MIN_WAIT_DAYS = 3
+# A called action and a called reusable workflow: both are `uses:` pins.
+_ACTION_DEP_TYPES = ("action", "workflow")
 
 
-def test_dependabot_proposes_bumps_for_the_pinned_actions():
-    actions = [e for e in _dependabot_updates(_DEPENDABOT.read_text(encoding="utf-8")) if e.get("package-ecosystem") == "github-actions"]
-    assert len(actions) == 1, "dependabot.yml needs exactly one github-actions entry, or the pins never move"
-    (entry,) = actions
-    # "/" is how Dependabot spells "this repository's .github/workflows".
-    assert entry.get("directory") == "/"
-    assert entry.get("open-pull-requests-limit") != "0", "a limit of 0 turns version updates off"
+def _renovate() -> dict:
+    return json.loads(_RENOVATE.read_text(encoding="utf-8"))
 
 
-_MIN_COOLDOWN_DAYS = 3
+def _effective(config: dict, **update: str) -> dict:
+    """The settings Renovate ends up with for one github-actions update."""
+    update["manager"] = "github-actions"
+    result: dict = {}
+    for rule in config["packageRules"]:
+        matchers = {key for key in rule if key.startswith("match")}
+        unknown = (matchers - _MATCHERS.keys()) | (rule.keys() - matchers - _SETTINGS)
+        assert not unknown, f"renovate.json rule uses keys this test cannot judge: {sorted(unknown)}"
+        if all(update[_MATCHERS[key]] in rule[key] for key in matchers):
+            result.update({key: value for key, value in rule.items() if key in _SETTINGS})
+    return result
 
 
-def _actions_cooldown(text: str) -> dict[str, str]:
-    """The github-actions entry's `cooldown:` keys; {} when it sets none."""
-    block = re.search(r"^  - package-ecosystem: \"?github-actions\"?\n((?:(?:    .*|\s*#.*|\s*)\n)*)", text + "\n", re.M)
-    assert block, "dependabot.yml has no github-actions entry"
-    cooldown = re.search(r"^    cooldown:\n((?:      .*\n|\s*#.*\n)*)", block.group(1), re.M)
-    if not cooldown:
-        return {}
-    return dict(re.findall(r"^      ([a-z-]+):[ ]*(.*?)\s*$", cooldown.group(1), re.M))
+def test_renovate_proposes_bumps_for_the_pinned_actions():
+    assert _RENOVATE.is_file(), "without renovate.json the pins never move"
+    config = _renovate()
+    assert config.keys() <= _TOP_KEYS, f"keys this test cannot judge: {sorted(config.keys() - _TOP_KEYS)}"
+    # Only presets Renovate ships, and none that this file has not looked at.
+    assert config["extends"] == ["config:recommended", "schedule:weekly"]
+    # Renovate skips a fork unless told otherwise, and this repository is one.
+    assert config["forkProcessing"] == "enabled"
+    assert config["enabledManagers"] == ["github-actions"]
+    for dep_type in _ACTION_DEP_TYPES:
+        for update_type in ("major", "minor", "patch", "digest"):
+            settings = _effective(config, depType=dep_type, updateType=update_type)
+            assert settings.get("enabled", True), f"{dep_type} {update_type} updates are off"
 
 
-def test_dependabot_waits_before_taking_a_new_action_release():
+def test_two_bots_do_not_both_propose_action_bumps():
+    assert not (_ROOT / ".github" / "dependabot.yml").exists()
+    assert not (_ROOT / ".github" / "dependabot.yaml").exists()
+
+
+def test_renovate_waits_before_taking_a_new_action_release():
     # A compromised action release is usually found and pulled within days.
-    # Dependabot pull requests merge soon after CI goes green, and release.yml
-    # and ai-fix.yml hold `contents: write`, so a release has to age first.
-    cooldown = _actions_cooldown(_DEPENDABOT.read_text(encoding="utf-8"))
-    days = {k: v for k, v in cooldown.items() if k.endswith("-days")}
-    assert "default-days" in days, "dependabot.yml's github-actions entry needs a cooldown with default-days"
-    for key, value in days.items():
-        assert value.isdigit() and int(value) >= _MIN_COOLDOWN_DAYS, f"cooldown {key} is {value!r}, under {_MIN_COOLDOWN_DAYS} days"
-    # include narrows the wait to the listed actions and exclude exempts some.
-    assert not {"include", "exclude"} & cooldown.keys(), "the cooldown must cover every action"
+    # Routine bumps merge soon after CI goes green, and release.yml and
+    # ai-fix.yml hold `contents: write`, so a release has to age first.
+    config = _renovate()
+    for dep_type in _ACTION_DEP_TYPES:
+        for update_type in ("major", "minor", "patch", "digest"):
+            wait = _effective(config, depType=dep_type, updateType=update_type).get("minimumReleaseAge") or ""
+            days = re.fullmatch(r"(\d+) days", wait)
+            assert days and int(days.group(1)) >= _MIN_WAIT_DAYS, (
+                f"{dep_type} {update_type} waits {wait!r}, under {_MIN_WAIT_DAYS} days"
+            )
 
 
-def test_the_cooldown_reader_sees_only_the_actions_entry():
-    text = (
-        "version: 2\nupdates:\n"
-        "  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
-        "  - package-ecosystem: pip\n    directory: /\n    cooldown:\n      default-days: 7\n"
-    )
-    assert _actions_cooldown(text) == {}
-    text = text.replace("      interval: weekly\n", "      interval: weekly\n    cooldown:\n      default-days: 1\n      exclude:\n")
-    assert _actions_cooldown(text) == {"default-days": "1", "exclude": ""}
+def test_only_routine_bumps_are_grouped_and_left_for_the_hive_to_merge():
+    config = _renovate()
+    for dep_type in _ACTION_DEP_TYPES:
+        for update_type in ("minor", "patch"):
+            settings = _effective(config, depType=dep_type, updateType=update_type)
+            assert settings.get("groupName") == "GitHub Actions"
+            assert settings.get("labels") == ["hive-review"]
+        # A person decides on a major, and on a commit that moved under one tag.
+        for update_type in ("major", "digest"):
+            assert not _effective(config, depType=dep_type, updateType=update_type).get("labels")
 
 
-def test_the_dependabot_parser_keeps_entries_apart_and_skips_nested_keys():
-    text = (
-        "version: 2\nupdates:\n"
-        "  - package-ecosystem: github-actions\n    directory: /\n    schedule:\n      interval: weekly\n"
-        "  # a comment\n"
-        "  - package-ecosystem: \"pip\"\n    directory: /sub\n"
-    )
-    assert _dependabot_updates(text) == [
-        {"package-ecosystem": "github-actions", "directory": "/"},
-        {"package-ecosystem": "pip", "directory": "/sub"},
-    ]
+def test_the_rule_reader_applies_matching_rules_in_order():
+    config = {
+        "packageRules": [
+            {"matchUpdateTypes": ["major"], "labels": ["a"], "groupName": "g"},
+            {"matchManagers": ["github-actions"], "labels": ["b"]},
+            {"matchDepTypes": ["docker"], "enabled": False},
+        ]
+    }
+    assert _effective(config, depType="action", updateType="major") == {"labels": ["b"], "groupName": "g"}
+    assert _effective(config, depType="docker", updateType="patch") == {"labels": ["b"], "enabled": False}
